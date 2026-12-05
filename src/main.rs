@@ -2016,11 +2016,10 @@ async fn main() -> Result<()> {
                 )
                 .await?;
 
-                // Save prefs if changed
-                if final_prefs.theme != saved_prefs.theme
-                    || final_prefs.disable_update_check != saved_prefs.disable_update_check
-                {
-                    let _ = final_prefs.save();
+                let changed = final_prefs.theme != saved_prefs.theme
+                    || final_prefs.disable_update_check != saved_prefs.disable_update_check;
+                if changed && let Err(error) = final_prefs.save() {
+                    eprintln!("Warning: preferences not saved: {error:#}");
                 }
                 return Ok(());
             }

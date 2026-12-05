@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// User preferences (auto-saved state)
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -48,15 +48,16 @@ impl Prefs {
             .unwrap_or_default()
     }
 
-    /// Save preferences to disk (best effort)
+    /// Save preferences to disk.
     pub fn save(&self) -> anyhow::Result<()> {
-        if let Some(path) = Self::path() {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            crate::persistence::atomic_write(&path, toml::to_string_pretty(self)?.as_bytes())?;
-        }
-        Ok(())
+        let path = Self::path()
+            .ok_or_else(|| anyhow::anyhow!("cannot locate the configuration directory"))?;
+        self.save_to(&path)
+    }
+
+    fn save_to(&self, path: &Path) -> anyhow::Result<()> {
+        crate::persistence::create_parent_dir(path)?;
+        crate::persistence::atomic_write(path, toml::to_string_pretty(self)?.as_bytes())
     }
 
     /// Merge CLI/config overrides into prefs
@@ -141,6 +142,110 @@ mod tests {
         assert!(toml_str.contains("theme"));
         assert!(!toml_str.contains("last_server"));
         assert!(!toml_str.contains("streams"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires root"]
+    fn as_root_first_and_subsequent_saves_allow_an_ordinary_user_to_save() {
+        use std::os::unix::{
+            fs::{MetadataExt, PermissionsExt, chown, symlink},
+            process::CommandExt,
+        };
+        // Use the invoking CI user so the unprivileged child can execute this
+        // test binary even when the checkout is inside a private home directory.
+        fn invoking_id(name: &str) -> u32 {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|id| *id != 0)
+                .unwrap_or(65534)
+        }
+        assert_eq!(unsafe { libc::geteuid() }, 0, "run this test as root");
+        let uid = invoking_id("SUDO_UID");
+        let gid = invoking_id("SUDO_GID");
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        chown(&home, Some(uid), Some(gid)).unwrap();
+        symlink("home", tmp.path().join("dotfiles")).unwrap();
+        let path = tmp.path().join("dotfiles/config/xfr/prefs.toml");
+        let prefs = Prefs {
+            theme: Some("nord".into()),
+            ..Default::default()
+        };
+        prefs.save_to(&path).unwrap();
+        prefs.save_to(&path).unwrap();
+        for created in [home.join("config"), home.join("config/xfr"), path.clone()] {
+            let meta = created.metadata().unwrap();
+            assert_eq!(
+                (meta.uid(), meta.gid()),
+                (uid, gid),
+                "{}",
+                created.display()
+            );
+        }
+
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o711)).unwrap();
+        for (name, mode) in [("legacy", 0o644), ("shared", 0o666)] {
+            let file = home.join(name);
+            fs::write(&file, "old").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "prefs::tests::save_as_config_owner", "--ignored"])
+            .env("XFR_TEST_CONFIG_HOME", &home)
+            .uid(uid)
+            .gid(gid)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let loaded: Prefs = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(loaded.theme.as_deref(), Some("dracula"));
+        assert_eq!(home.join("shared").metadata().unwrap().uid(), uid);
+        assert_eq!(fs::read_to_string(home.join("legacy")).unwrap(), "old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "invoked as the unprivileged child of the ownership test"]
+    fn save_as_config_owner() {
+        assert_ne!(unsafe { libc::geteuid() }, 0);
+        let home = PathBuf::from(std::env::var_os("XFR_TEST_CONFIG_HOME").unwrap());
+        let prefs = Prefs {
+            theme: Some("dracula".into()),
+            ..Default::default()
+        };
+        prefs.save_to(&home.join("config/xfr/prefs.toml")).unwrap();
+        prefs.save_to(&home.join("shared")).unwrap();
+        let error = prefs.save_to(&home.join("legacy")).unwrap_err().to_string();
+        assert!(
+            error.ends_with("file is not writable (owned by root)"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_save_reports_dangling_directory_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("config");
+        std::os::unix::fs::symlink("missing", &link).unwrap();
+        let error = Prefs::default()
+            .save_to(&link.join("xfr/prefs.toml"))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("is a symlink to a missing directory")
+        );
+        assert!(link.is_symlink());
+        assert!(!dir.path().join("missing").exists());
     }
 
     #[test]

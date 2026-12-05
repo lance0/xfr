@@ -359,6 +359,9 @@ interval lines; use `--json` for the summary alone.
 `-o` replaces an existing regular file atomically: the result is written to a
 temporary file in the same directory and renamed over the destination, so a
 failed save leaves the previous file intact. The directory must be writable.
+On Unix, a root save tries to preserve the existing file's owner and group
+and clears the set-user-ID and set-group-ID bits on replacement files.
+For a new file, xfr uses the parent directory's owner and group.
 Devices and pipes such as `/dev/null` are written in place.
 
 ### CSV
@@ -608,6 +611,11 @@ theme = "dracula"
 ```
 
 Press `t` during a test to cycle themes. Your choice is auto-saved.
+When `sudo xfr` uses your configuration directory, it tries to create missing
+directories and `prefs.toml` with the same ownership so you can save again as
+your usual user. The TUI prints a warning on exit if it cannot save preferences.
+If the warning names root as the owner, check the indicated file or directory
+(including the target of any symlink) and restore its ownership.
 
 ## Server Features
 

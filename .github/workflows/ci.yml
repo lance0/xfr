@@ -41,6 +41,8 @@ jobs:
         env:
           RUST_BACKTRACE: '1'
         run: cargo test --locked ${{ matrix.features }}
+      - name: Test save ownership as root
+        run: cargo --config 'target."cfg(unix)".runner = ["sudo", "-n"]' test --locked ${{ matrix.features }} --lib as_root_ -- --ignored
 
   systemd-credentials:
     name: Systemd PSK credentials

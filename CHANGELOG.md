@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Under `sudo`, saving preferences or `-o` results keeps the owner and group of an existing file, including a symlink target. New files and preference directories inherit ownership from their parent where supported. The client TUI now reports preference save failures on exit.
+
 ### Security
 - Update `quinn-udp` from 0.5.15 to 0.5.16 to fix a receive-loop spin after a truncated datagram (RUSTSEC-2026-0538).
 - Update `rustix` from 1.1.4 to 1.1.6 to fix unsound handling of zero-length buffers in xattr functions (RUSTSEC-2026-0486).
