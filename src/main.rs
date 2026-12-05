@@ -72,35 +72,32 @@ fn init_logging(
     let level = log_level.unwrap_or("info");
     let env_filter = EnvFilter::from_default_env().add_directive(format!("xfr={}", level).parse()?);
 
-    match (log_file, suppress_console) {
-        (Some(file_path), true) => {
-            // TUI mode with file logging: file only, no console
-            let (dir, name) = prepare_log_file(file_path)?;
-            let file_appender = tracing_appender::rolling::daily(dir, name);
-            let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
-            let file_layer = tracing_subscriber::fmt::layer()
-                .with_target(false)
-                .with_writer(non_blocking)
-                .with_ansi(false);
-            tracing_subscriber::registry()
-                .with(env_filter)
-                .with(file_layer)
-                .init();
-            Ok(Some(guard))
+    let appender = log_file.and_then(|path| {
+        let base = expand_log_path(path);
+        match xfr::logging::DailyLog::open(&base) {
+            Ok(writer) => Some(writer),
+            Err(error) => {
+                eprintln!(
+                    "Warning: file logging disabled for {}: {error:#}",
+                    base.display()
+                );
+                None
+            }
         }
-        (Some(file_path), false) => {
-            // Normal mode with file logging: console + file
-            let (dir, name) = prepare_log_file(file_path)?;
-            let file_appender = tracing_appender::rolling::daily(dir, name);
-            let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+    });
+    match (appender, suppress_console) {
+        (Some(appender), _) => {
+            let (non_blocking, guard) = tracing_appender::non_blocking(appender);
             let file_layer = tracing_subscriber::fmt::layer()
                 .with_target(false)
                 .with_writer(non_blocking)
                 .with_ansi(false);
-            let console_layer = tracing_subscriber::fmt::layer()
-                .with_target(false)
-                .without_time()
-                .with_writer(std::io::stderr);
+            let console_layer = (!suppress_console).then(|| {
+                tracing_subscriber::fmt::layer()
+                    .with_target(false)
+                    .without_time()
+                    .with_writer(std::io::stderr)
+            });
             tracing_subscriber::registry()
                 .with(env_filter)
                 .with(console_layer)
@@ -140,25 +137,6 @@ async fn shutdown_signal() {
         return;
     }
     let _ = tokio::signal::ctrl_c().await;
-}
-
-/// Expand `file_path`, create its parent directory if it names one, and
-/// return the (directory, file name) pair for the rolling appender. A bare
-/// file name has an empty parent, which means the current directory.
-fn prepare_log_file(file_path: &str) -> io::Result<(PathBuf, std::ffi::OsString)> {
-    let expanded = expand_log_path(file_path);
-    let dir = match expanded.parent().filter(|p| !p.as_os_str().is_empty()) {
-        Some(dir) => {
-            std::fs::create_dir_all(dir)?;
-            dir.to_path_buf()
-        }
-        None => PathBuf::from("."),
-    };
-    let name = expanded
-        .file_name()
-        .unwrap_or_else(|| std::ffi::OsStr::new("xfr.log"))
-        .to_os_string();
-    Ok((dir, name))
 }
 
 fn expand_log_path(file_path: &str) -> PathBuf {
@@ -2016,11 +1994,10 @@ async fn main() -> Result<()> {
                 )
                 .await?;
 
-                // Save prefs if changed
-                if final_prefs.theme != saved_prefs.theme
-                    || final_prefs.disable_update_check != saved_prefs.disable_update_check
-                {
-                    let _ = final_prefs.save();
+                let changed = final_prefs.theme != saved_prefs.theme
+                    || final_prefs.disable_update_check != saved_prefs.disable_update_check;
+                if changed && let Err(error) = final_prefs.save() {
+                    eprintln!("Warning: preferences not saved: {error:#}");
                 }
                 return Ok(());
             }
@@ -5080,20 +5057,6 @@ mod tests {
         assert_eq!(parse_dscp("af21").unwrap(), 72);
         // Unknown name
         assert!(parse_dscp("BOGUS").is_err());
-    }
-
-    #[test]
-    fn bare_log_filename_resolves_parent_to_none_and_current_dir_for_appender() {
-        let (dir, name) = prepare_log_file("xfr.log").unwrap();
-        assert_eq!(dir, std::path::Path::new("."));
-        assert_eq!(name, "xfr.log");
-
-        let tmp = tempfile::tempdir().unwrap();
-        let nested = tmp.path().join("logs").join("xfr.log");
-        let (dir, name) = prepare_log_file(nested.to_str().unwrap()).unwrap();
-        assert_eq!(dir, tmp.path().join("logs"));
-        assert!(dir.is_dir());
-        assert_eq!(name, "xfr.log");
     }
 
     #[test]

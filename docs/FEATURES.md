@@ -359,6 +359,9 @@ interval lines; use `--json` for the summary alone.
 `-o` replaces an existing regular file atomically: the result is written to a
 temporary file in the same directory and renamed over the destination, so a
 failed save leaves the previous file intact. The directory must be writable.
+On Unix, a root save tries to preserve the existing file's owner and group
+and clears the set-user-ID and set-group-ID bits on replacement files.
+For a new file, xfr uses the parent directory's owner and group.
 Devices and pipes such as `/dev/null` are written in place.
 
 ### CSV
@@ -608,6 +611,11 @@ theme = "dracula"
 ```
 
 Press `t` during a test to cycle themes. Your choice is auto-saved.
+When `sudo xfr` uses your configuration directory, it tries to create missing
+directories and `prefs.toml` with the same ownership so you can save again as
+your usual user. The TUI prints a warning on exit if it cannot save preferences.
+If the warning names root as the owner, check the indicated file or directory
+(including the target of any symlink) and restore its ownership.
 
 ## Server Features
 
@@ -1048,7 +1056,9 @@ xfr <host> --log-file ./test.log --log-level trace
 
 Log levels: `error`, `warn`, `info`, `debug`, `trace`
 
-Logs rotate daily when using a log file.
+Logs rotate daily at midnight UTC. On Unix, logs and log directories created
+under sudo inherit ownership from their parent. If xfr cannot open the log at
+startup, it warns on stderr and continues with file logging disabled.
 
 ## Update Notifications
 
@@ -1072,7 +1082,9 @@ The TUI toggle is locked and shows the reason when the checker is compiled out, 
 
 Precedence, highest first: compiled-out > env > `--no-update-check` > `config.toml` > saved TUI toggle. Package builds can compile the checker out entirely while keeping the dashboards and mDNS discovery with `cargo build --no-default-features --features discovery,tui` (the `update-check` feature is on by default and needs `tui`), which drops the `update-informer` dependency.
 
-The check uses a 1-hour cache to avoid GitHub API rate limits.
+The check uses a 1-hour cache to avoid GitHub API rate limits. On Unix, xfr
+stores the version in `xfr/latest-version` under the platform cache directory.
+A sudo run there uses the directory owner's UID and GID.
 
 <a id="server-specific-flags"></a>
 

@@ -9,7 +9,8 @@ use tracing::warn;
 /// Save `contents` to `path` so a failed save never truncates an existing regular file.
 ///
 /// Regular files are replaced by renaming a synced temporary file over them, following
-/// existing symlinks and preserving Unix permission bits. A writable file in a directory that
+/// existing symlinks and preserving Unix permissions. Root also preserves ownership, taking
+/// it from the parent directory for a new file. A writable file in a directory that
 /// is not writable is overwritten in place instead, with a warning that the save is not atomic.
 /// Devices, FIFOs, and pipes such as `/dev/null` or `/dev/stdout` are written in place.
 /// Directories are rejected.
@@ -33,11 +34,11 @@ pub fn check_destination(path: &Path) -> Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
-            let parent = std::ffi::CString::new(parent.as_os_str().as_bytes())?;
-            // SAFETY: `parent` is a valid NUL-terminated path for the duration of the call.
-            if unsafe { libc::access(parent.as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
+            let c_parent = std::ffi::CString::new(parent.as_os_str().as_bytes())?;
+            // SAFETY: `c_parent` is a valid NUL-terminated path for the duration of the call.
+            if unsafe { libc::access(c_parent.as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
                 let kind = io::Error::last_os_error().kind();
-                return Err(cannot_save(path, kind, "directory"));
+                return Err(save_error(path, kind, "directory", parent));
             }
         }
     }
@@ -48,7 +49,7 @@ enum Destination {
     /// A device, FIFO, or pipe, written in place.
     Special,
     /// A writable regular file, replaced atomically.
-    File(fs::Permissions),
+    File(fs::Metadata),
     /// Nothing exists at the path yet.
     New,
 }
@@ -69,7 +70,7 @@ fn inspect(path: &Path) -> Result<Destination> {
                 .write(true)
                 .open(path)
                 .map_err(|error| cannot_save(path, error.kind(), "file"))?;
-            Ok(Destination::File(metadata.permissions()))
+            Ok(Destination::File(metadata))
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {
             if path.as_os_str().is_empty() {
@@ -103,21 +104,207 @@ fn inspect(path: &Path) -> Result<Destination> {
 /// `subject` ("file" or "directory") is what a permission error refers to. The
 /// [`io::ErrorKind`] stays available through `downcast_ref::<io::Error>()`.
 fn cannot_save(path: &Path, kind: ErrorKind, subject: &str) -> anyhow::Error {
+    let refused = if subject == "file" {
+        path
+    } else {
+        parent_dir(path)
+    };
+    save_error(path, kind, subject, refused)
+}
+
+fn save_error(path: &Path, kind: ErrorKind, subject: &str, _refused: &Path) -> anyhow::Error {
     let reason = match kind {
         ErrorKind::NotFound => "directory does not exist".to_string(),
         ErrorKind::NotADirectory => "parent is not a directory".to_string(),
         ErrorKind::IsADirectory => "is a directory".to_string(),
-        ErrorKind::PermissionDenied => format!("{subject} is not writable"),
+        ErrorKind::PermissionDenied => {
+            let reason = format!("{subject} is not writable");
+            #[cfg(unix)]
+            let reason = match other_owner(_refused) {
+                Some(owner) => format!("{reason} (owned by {owner})"),
+                None => reason,
+            };
+            reason
+        }
         ErrorKind::ReadOnlyFilesystem => "file system is read-only".to_string(),
         kind => kind.to_string(),
     };
     io::Error::new(kind, format!("Cannot save to {}: {reason}", path.display())).into()
 }
 
+#[cfg(unix)]
+fn other_owner(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = fs::metadata(path).ok()?.uid();
+    // SAFETY: geteuid has no preconditions.
+    if uid == unsafe { libc::geteuid() } {
+        None
+    } else if uid == 0 {
+        Some("root".into())
+    } else {
+        Some(format!("uid {uid}"))
+    }
+}
+
 fn parent_dir(path: &Path) -> &Path {
     path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
+}
+
+/// Create missing parent directories. Existing directory symlinks are followed.
+pub(crate) fn create_parent_dir(path: &Path) -> Result<()> {
+    let dir = parent_dir(path);
+    let mut ancestor = dir;
+    loop {
+        match fs::metadata(ancestor) {
+            Ok(meta) if meta.is_dir() => break,
+            Ok(_) => return Err(cannot_save(path, ErrorKind::NotADirectory, "directory")),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                if fs::symlink_metadata(ancestor).is_ok_and(|m| m.is_symlink()) {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!(
+                            "Cannot save to {}: {} is a symlink to a missing directory",
+                            path.display(),
+                            ancestor.display()
+                        ),
+                    )
+                    .into());
+                }
+                let parent = parent_dir(ancestor);
+                if ancestor == parent {
+                    return Err(cannot_save(path, e.kind(), "directory"));
+                }
+                ancestor = parent;
+            }
+            Err(e) => return Err(cannot_save(path, e.kind(), "directory")),
+        }
+    }
+    if ancestor == dir {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    if is_root() {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let parent = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(ancestor)
+            .map_err(|e| save_error(path, e.kind(), "directory", ancestor))?;
+        let owner = parent.metadata()?;
+        // SAFETY: getegid has no preconditions.
+        if owner.uid() != 0 || owner.gid() != unsafe { libc::getegid() } {
+            // Create as the owner. A post-mkdir chown by path could transfer an
+            // unrelated directory if another process replaced an ancestor.
+            let suffix = dir.strip_prefix(ancestor).unwrap_or(dir);
+            match mkdir_as_owner(&parent, suffix, &owner) {
+                Ok(()) => return Ok(()),
+                Err(error) => warn!(
+                    "Could not create {} as its parent's owner: {error}",
+                    dir.display()
+                ),
+            }
+        }
+    }
+    fs::create_dir_all(dir).map_err(|e| save_error(path, e.kind(), "directory", ancestor))
+}
+
+#[cfg(unix)]
+pub(crate) fn is_root() -> bool {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() == 0 }
+}
+
+#[cfg(unix)]
+fn mkdir_as_owner(parent: &fs::File, suffix: &Path, owner: &fs::Metadata) -> io::Result<()> {
+    use std::os::{
+        fd::AsRawFd,
+        unix::{fs::MetadataExt, process::CommandExt},
+    };
+    use std::process::Command;
+
+    // Search only system-managed directories. NixOS exposes coreutils in
+    // its system profile, and the caller's PATH may contain untrusted tools.
+    let mut cmd = Command::new("mkdir");
+    cmd.arg("-p")
+        .arg(Path::new(".").join(suffix))
+        .env_clear()
+        .env(
+            "PATH",
+            "/bin:/usr/bin:/run/current-system/sw/bin:/system/bin",
+        )
+        .uid(owner.uid())
+        .gid(owner.gid());
+    let fd = parent.as_raw_fd();
+    // SAFETY: fchdir is async-signal-safe. The parent fd stays open until
+    // output() returns. Starting here also works with unsearchable ancestors.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::fchdir(fd) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let output = cmd.output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn match_owner(file: &fs::File, existing: Option<&fs::Metadata>, parent: &Path) -> io::Result<()> {
+    let parent_metadata;
+    let wanted = match existing {
+        Some(metadata) => metadata,
+        None => {
+            parent_metadata = fs::metadata(parent)?;
+            &parent_metadata
+        }
+    };
+    inherit_owner(file, wanted)
+}
+
+#[cfg(unix)]
+fn inherit_owner(file: &fs::File, wanted: &fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, fchown};
+    let created = file.metadata()?;
+    if (created.uid(), created.gid()) != (wanted.uid(), wanted.gid()) {
+        fchown(file, Some(wanted.uid()), Some(wanted.gid()))?;
+    }
+    Ok(())
+}
+
+/// Create a new file relative to the directory that supplies its ownership.
+/// Existing files are never opened or modified by this operation.
+#[cfg(unix)]
+pub(crate) fn create_owned_at(
+    dir: &fs::File,
+    name: &std::ffi::OsStr,
+    flags: rustix::fs::OFlags,
+    mode: rustix::fs::Mode,
+) -> io::Result<fs::File> {
+    use rustix::fs::{OFlags, openat};
+    let file = fs::File::from(openat(
+        dir,
+        name,
+        flags | OFlags::CREATE | OFlags::EXCL,
+        mode,
+    )?);
+    if is_root()
+        && let Err(error) = dir.metadata().and_then(|m| inherit_owner(&file, &m))
+    {
+        warn!(
+            "Could not preserve ownership of {}: {error}",
+            name.to_string_lossy()
+        );
+    }
+    Ok(file)
 }
 
 /// Truncate and write `path` in place, as fs::write did.
@@ -134,13 +321,14 @@ fn write_in_place(path: &Path, write: impl FnOnce(&mut dyn Write) -> Result<()>)
 }
 
 fn write_with(path: &Path, write: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<()> {
-    let permissions = match inspect(path)? {
+    let existing = match inspect(path)? {
         // Devices, FIFOs, and pipes (/dev/null, /dev/stdout) cannot be replaced; write
         // through them as fs::write did. O_TRUNC is ignored for FIFOs and terminals.
         Destination::Special => return write_in_place(path, write),
-        Destination::File(permissions) => Some(permissions),
+        Destination::File(metadata) => Some(metadata),
         Destination::New => None,
     };
+    let permissions = existing.as_ref().map(fs::Metadata::permissions);
     let resolved = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => Some(fs::canonicalize(path)?),
         Ok(_) => None,
@@ -152,13 +340,9 @@ fn write_with(path: &Path, write: impl FnOnce(&mut dyn Write) -> Result<()>) -> 
     let mut builder = tempfile::Builder::new();
     builder.prefix(".xfr-");
     #[cfg(unix)]
-    {
+    if existing.is_none() {
         use std::os::unix::fs::PermissionsExt;
-        builder.permissions(
-            permissions
-                .clone()
-                .unwrap_or_else(|| fs::Permissions::from_mode(0o666)),
-        );
+        builder.permissions(fs::Permissions::from_mode(0o666));
     }
     let mut temporary = match builder.tempfile_in(parent) {
         Ok(temporary) => temporary,
@@ -172,20 +356,41 @@ fn write_with(path: &Path, write: impl FnOnce(&mut dyn Write) -> Result<()>) -> 
             );
             return write_in_place(target, write);
         }
-        Err(error) => return Err(cannot_save(path, error.kind(), "directory")),
+        Err(error) => return Err(save_error(path, error.kind(), "directory", parent)),
     };
-    if let Some(permissions) = permissions {
-        temporary.as_file().set_permissions(permissions)?;
+    // Keep the usual write semantics outside privileged Unix saves. In
+    // particular, the kernel may clear set-ID bits when the contents change.
+    #[cfg(unix)]
+    let privileged = is_root();
+    #[cfg(not(unix))]
+    let privileged = false;
+    if !privileged && let Some(mode) = &permissions {
+        temporary.as_file().set_permissions(mode.clone())?;
     }
     {
         let mut buffered = BufWriter::new(temporary.as_file_mut());
         write(&mut buffered)?;
         buffered.flush()?;
     }
+    #[cfg(unix)]
+    if privileged {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(error) = match_owner(temporary.as_file(), existing.as_ref(), parent) {
+            warn!(
+                "Could not preserve ownership of {}: {error}",
+                path.display()
+            );
+        }
+        if let Some(permissions) = permissions {
+            // A data save should never grant set-ID privileges on new contents.
+            let mode = fs::Permissions::from_mode(permissions.mode() & !0o6000);
+            temporary.as_file().set_permissions(mode)?;
+        }
+    }
     temporary.as_file().sync_all()?;
     temporary
         .persist(target)
-        .map_err(|error| cannot_save(path, error.error.kind(), "directory"))?;
+        .map_err(|error| save_error(path, error.error.kind(), "directory", parent))?;
     // Make the rename itself durable. Best effort: the new contents are already in place, and
     // some filesystems refuse to open or fsync a directory.
     #[cfg(unix)]
@@ -268,7 +473,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 temporary.metadata().unwrap().permissions().mode() & 0o7777,
-                0o666
+                if is_root() { 0o600 } else { 0o666 }
             );
             Ok(writer.write_all(b"new")?)
         })
@@ -383,6 +588,38 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         let error = new_file.unwrap_err();
         assert!(error.ends_with(": directory is not writable"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires root"]
+    fn as_root_results_keep_file_or_directory_ownership() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
+        assert!(is_root(), "run this test as root");
+        let dir = tempfile::tempdir().unwrap();
+        let owner = |p: &Path| {
+            let meta = p.metadata().unwrap();
+            (meta.uid(), meta.gid())
+        };
+        let result = dir.path().join("result.json");
+        atomic_write(&result, b"first").unwrap();
+        assert_eq!(owner(&result), owner(dir.path()));
+
+        let link = dir.path().join("link");
+        symlink("result.json", &link).unwrap();
+        chown(&result, Some(65534), Some(65533)).unwrap();
+        fs::set_permissions(&result, fs::Permissions::from_mode(0o640)).unwrap();
+        for dest in [&result, &link] {
+            atomic_write(dest, b"second").unwrap();
+            assert_eq!(owner(&result), (65534, 65533));
+            assert_eq!(result.metadata().unwrap().mode() & 0o7777, 0o640);
+        }
+        fs::set_permissions(&result, fs::Permissions::from_mode(0o6750)).unwrap();
+        atomic_write(&result, b"second").unwrap();
+        assert_eq!(result.metadata().unwrap().mode() & 0o7777, 0o750);
+        assert_eq!(owner(&result), (65534, 65533));
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(&result).unwrap(), b"second");
     }
 
     #[test]
