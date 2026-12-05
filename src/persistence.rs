@@ -152,7 +152,7 @@ fn parent_dir(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-/// Create missing preference directories. Existing directory symlinks are followed.
+/// Create missing parent directories. Existing directory symlinks are followed.
 pub(crate) fn create_parent_dir(path: &Path) -> Result<()> {
     let dir = parent_dir(path);
     let mut ancestor = dir;
@@ -211,7 +211,7 @@ pub(crate) fn create_parent_dir(path: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn is_root() -> bool {
+pub(crate) fn is_root() -> bool {
     // SAFETY: geteuid has no preconditions.
     unsafe { libc::geteuid() == 0 }
 }
@@ -224,15 +224,16 @@ fn mkdir_as_owner(parent: &fs::File, suffix: &Path, owner: &fs::Metadata) -> io:
     };
     use std::process::Command;
 
-    let mkdir = if cfg!(target_os = "android") {
-        "/system/bin/mkdir"
-    } else {
-        "/bin/mkdir"
-    };
-    let mut cmd = Command::new(mkdir);
+    // Search only system-managed directories. NixOS exposes coreutils in
+    // its system profile, and the caller's PATH may contain untrusted tools.
+    let mut cmd = Command::new("mkdir");
     cmd.arg("-p")
         .arg(Path::new(".").join(suffix))
         .env_clear()
+        .env(
+            "PATH",
+            "/bin:/usr/bin:/run/current-system/sw/bin:/system/bin",
+        )
         .uid(owner.uid())
         .gid(owner.gid());
     let fd = parent.as_raw_fd();
@@ -258,7 +259,6 @@ fn mkdir_as_owner(parent: &fs::File, suffix: &Path, owner: &fs::Metadata) -> io:
 
 #[cfg(unix)]
 fn match_owner(file: &fs::File, existing: Option<&fs::Metadata>, parent: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{MetadataExt, fchown};
     let parent_metadata;
     let wanted = match existing {
         Some(metadata) => metadata,
@@ -267,11 +267,44 @@ fn match_owner(file: &fs::File, existing: Option<&fs::Metadata>, parent: &Path) 
             &parent_metadata
         }
     };
+    inherit_owner(file, wanted)
+}
+
+#[cfg(unix)]
+fn inherit_owner(file: &fs::File, wanted: &fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, fchown};
     let created = file.metadata()?;
     if (created.uid(), created.gid()) != (wanted.uid(), wanted.gid()) {
         fchown(file, Some(wanted.uid()), Some(wanted.gid()))?;
     }
     Ok(())
+}
+
+/// Create a new file relative to the directory that supplies its ownership.
+/// Existing files are never opened or modified by this operation.
+#[cfg(unix)]
+pub(crate) fn create_owned_at(
+    dir: &fs::File,
+    name: &std::ffi::OsStr,
+    flags: rustix::fs::OFlags,
+    mode: rustix::fs::Mode,
+) -> io::Result<fs::File> {
+    use rustix::fs::{OFlags, openat};
+    let file = fs::File::from(openat(
+        dir,
+        name,
+        flags | OFlags::CREATE | OFlags::EXCL,
+        mode,
+    )?);
+    if is_root()
+        && let Err(error) = dir.metadata().and_then(|m| inherit_owner(&file, &m))
+    {
+        warn!(
+            "Could not preserve ownership of {}: {error}",
+            name.to_string_lossy()
+        );
+    }
+    Ok(file)
 }
 
 /// Truncate and write `path` in place, as fs::write did.

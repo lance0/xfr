@@ -50,12 +50,13 @@ impl Prefs {
 
     /// Save preferences to disk.
     pub fn save(&self) -> anyhow::Result<()> {
-        let path = Self::path()
-            .ok_or_else(|| anyhow::anyhow!("cannot locate the configuration directory"))?;
-        self.save_to(&path)
+        self.save_to(Self::path().as_deref())
     }
 
-    fn save_to(&self, path: &Path) -> anyhow::Result<()> {
+    fn save_to(&self, path: Option<&Path>) -> anyhow::Result<()> {
+        let Some(path) = path else {
+            return Ok(());
+        };
         crate::persistence::create_parent_dir(path)?;
         crate::persistence::atomic_write(path, toml::to_string_pretty(self)?.as_bytes())
     }
@@ -144,6 +145,16 @@ mod tests {
         assert!(!toml_str.contains("streams"));
     }
 
+    #[test]
+    fn theme_change_without_a_config_directory_skips_persistence() {
+        Prefs {
+            theme: Some("nord".into()),
+            ..Default::default()
+        }
+        .save_to(None)
+        .unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     #[ignore = "requires root"]
@@ -174,8 +185,8 @@ mod tests {
             theme: Some("nord".into()),
             ..Default::default()
         };
-        prefs.save_to(&path).unwrap();
-        prefs.save_to(&path).unwrap();
+        prefs.save_to(Some(&path)).unwrap();
+        prefs.save_to(Some(&path)).unwrap();
         for created in [home.join("config"), home.join("config/xfr"), path.clone()] {
             let meta = created.metadata().unwrap();
             assert_eq!(
@@ -221,9 +232,14 @@ mod tests {
             theme: Some("dracula".into()),
             ..Default::default()
         };
-        prefs.save_to(&home.join("config/xfr/prefs.toml")).unwrap();
-        prefs.save_to(&home.join("shared")).unwrap();
-        let error = prefs.save_to(&home.join("legacy")).unwrap_err().to_string();
+        prefs
+            .save_to(Some(&home.join("config/xfr/prefs.toml")))
+            .unwrap();
+        prefs.save_to(Some(&home.join("shared"))).unwrap();
+        let error = prefs
+            .save_to(Some(&home.join("legacy")))
+            .unwrap_err()
+            .to_string();
         assert!(
             error.ends_with("file is not writable (owned by root)"),
             "{error}"
@@ -237,7 +253,7 @@ mod tests {
         let link = dir.path().join("config");
         std::os::unix::fs::symlink("missing", &link).unwrap();
         let error = Prefs::default()
-            .save_to(&link.join("xfr/prefs.toml"))
+            .save_to(Some(&link.join("xfr/prefs.toml")))
             .unwrap_err();
         assert!(
             error

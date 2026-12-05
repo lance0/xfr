@@ -1056,7 +1056,9 @@ xfr <host> --log-file ./test.log --log-level trace
 
 Log levels: `error`, `warn`, `info`, `debug`, `trace`
 
-Logs rotate daily when using a log file.
+Logs rotate daily at midnight UTC. On Unix, logs and log directories created
+under sudo inherit ownership from their parent. If xfr cannot open the log at
+startup, it warns on stderr and continues with file logging disabled.
 
 ## Update Notifications
 
@@ -1080,7 +1082,9 @@ The TUI toggle is locked and shows the reason when the checker is compiled out, 
 
 Precedence, highest first: compiled-out > env > `--no-update-check` > `config.toml` > saved TUI toggle. Package builds can compile the checker out entirely while keeping the dashboards and mDNS discovery with `cargo build --no-default-features --features discovery,tui` (the `update-check` feature is on by default and needs `tui`), which drops the `update-informer` dependency.
 
-The check uses a 1-hour cache to avoid GitHub API rate limits.
+The check uses a 1-hour cache to avoid GitHub API rate limits. On Unix, xfr
+stores the version in `xfr/latest-version` under the platform cache directory.
+A sudo run there uses the directory owner's UID and GID.
 
 <a id="server-specific-flags"></a>
 

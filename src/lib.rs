@@ -44,6 +44,7 @@ pub mod config;
 pub mod control_crypto;
 pub mod diff;
 pub mod discover;
+pub mod logging;
 pub mod net;
 pub mod output;
 mod pause;

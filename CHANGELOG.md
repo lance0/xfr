@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Under `sudo`, saving preferences or `-o` results keeps the owner and group of an existing file, including a symlink target. New files and preference directories inherit ownership from their parent where supported. The client TUI now reports preference save failures on exit.
+- Daily log files, including midnight rollovers, and the Unix update cache now inherit ownership under sudo. An inaccessible log produces a warning and xfr continues.
 
 ### Security
 - Update `quinn-udp` from 0.5.15 to 0.5.16 to fix a receive-loop spin after a truncated datagram (RUSTSEC-2026-0538).

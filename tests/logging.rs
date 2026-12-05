@@ -1,0 +1,110 @@
+mod common;
+
+#[test]
+fn unusable_log_warns_and_diff_still_succeeds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let saved = tmp.path().join("result.json");
+    std::fs::write(
+        &saved,
+        r#"{"id":"test","bytes_total":1,"duration_ms":1,"throughput_mbps":1.0,"streams":[]}"#,
+    )
+    .unwrap();
+    let output = common::xfr_command()
+        .arg("--log-file")
+        .arg(saved.join("xfr.log"))
+        .arg("diff")
+        .arg(&saved)
+        .arg(&saved)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Warning: file logging disabled"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Verdict: OK"));
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires root"]
+fn as_root_cli_log_remains_appendable_and_a_legacy_log_warns() {
+    use std::{
+        fs,
+        os::unix::{
+            fs::{MetadataExt, PermissionsExt, chown},
+            process::CommandExt,
+        },
+        process::Command,
+    };
+    assert_eq!(unsafe { libc::geteuid() }, 0);
+    let id = |name| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&id| id != 0)
+            .unwrap_or(65534)
+    };
+    let (uid, gid) = (id("SUDO_UID"), id("SUDO_GID"));
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    chown(home.path(), Some(uid), Some(gid)).unwrap();
+    let config = home.path().join("config.toml");
+    let result = home.path().join("result.json");
+    let logs = home.path().join("logs");
+    fs::write(&config, "").unwrap();
+    fs::write(
+        &result,
+        r#"{"id":"test","bytes_total":1,"duration_ms":1,"throughput_mbps":1.0,"streams":[]}"#,
+    )
+    .unwrap();
+    for path in [&config, &result] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let run = |as_user| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_xfr"));
+        cmd.env_clear()
+            .env("HOME", home.path())
+            .env("XFR_NO_UPDATE_CHECK", "1")
+            .arg("--config")
+            .arg(&config)
+            .arg("--log-file")
+            .arg(logs.join("xfr.log"))
+            .arg("diff")
+            .arg(&result)
+            .arg(&result);
+        if as_user {
+            cmd.uid(uid).gid(gid);
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Verdict: OK"));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(!run(false).contains("file logging disabled"));
+    assert!(!run(true).contains("file logging disabled"));
+    let mut records = 0;
+    for entry in logs.read_dir().unwrap() {
+        let path = entry.unwrap().path();
+        let m = path.metadata().unwrap();
+        assert_eq!((m.uid(), m.gid()), (uid, gid));
+        records += fs::read_to_string(&path)
+            .unwrap()
+            .matches("Using config")
+            .count();
+        chown(&path, Some(0), Some(0)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert_eq!(records, 2);
+    chown(&logs, Some(0), Some(0)).unwrap();
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o755)).unwrap();
+    let diagnostic = run(true);
+    assert!(
+        diagnostic.contains("Warning: file logging disabled") && diagnostic.contains("xfr.log"),
+        "{diagnostic}"
+    );
+}
