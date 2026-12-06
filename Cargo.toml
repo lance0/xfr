@@ -102,6 +102,8 @@ socket2 = { version = "0.6", features = ["all"] }
 # Platform-specific
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
+semver = { version = "1", optional = true }
 
 [features]
 default = ["discovery", "tui", "update-check"]
@@ -114,7 +116,7 @@ tui = ["dep:ratatui", "dep:crossterm"]
 # package builds can drop the phone-home code with
 # `--no-default-features --features discovery,tui`.
 # Only the client TUI runs the check, so this needs `tui`.
-update-check = ["tui", "dep:update-informer"]
+update-check = ["tui", "dep:update-informer", "dep:semver"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

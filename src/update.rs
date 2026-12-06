@@ -5,7 +5,7 @@
 #[cfg(feature = "update-check")]
 use std::time::Duration;
 #[cfg(feature = "update-check")]
-use update_informer::{Check, registry::GitHub};
+use update_informer::registry::GitHub;
 
 /// Whether update checking was compiled in (the `update-check` feature, on by
 /// default). Package builds can drop it while keeping the rest of the default
@@ -55,15 +55,101 @@ impl InstallMethod {
 /// Uses a 1-hour cache to avoid excessive GitHub API calls.
 #[cfg(feature = "update-check")]
 pub fn check_for_update() -> Option<String> {
-    // Cache for 1 hour to avoid GitHub rate limits
-    let informer = update_informer::new(GitHub, "lance0/xfr", env!("CARGO_PKG_VERSION"))
-        .interval(Duration::from_secs(3600));
+    #[cfg(unix)]
+    {
+        let dir = dirs::cache_dir()?.join("xfr");
+        cached_update(&dir, || query_github(Duration::ZERO))
+            .ok()
+            .flatten()
+    }
+    #[cfg(not(unix))]
+    query_github(Duration::from_secs(3600))
+}
 
-    informer
+#[cfg(feature = "update-check")]
+fn query_github(interval: Duration) -> Option<String> {
+    use update_informer::Check;
+    update_informer::new(GitHub, "lance0/xfr", env!("CARGO_PKG_VERSION"))
+        .interval(interval)
         .check_version()
         .ok()
         .flatten()
         .map(|v| v.to_string())
+}
+
+#[cfg(all(unix, feature = "update-check"))]
+fn cached_update(
+    dir: &std::path::Path,
+    fetch: impl FnOnce() -> Option<String>,
+) -> anyhow::Result<Option<String>> {
+    use crate::persistence;
+    use rustix::fs::{self, AtFlags, FlockOperation, Mode, OFlags};
+    use rustix::io::Errno;
+    use std::fs::File;
+    use std::io::{Read, Seek, Write};
+
+    const NAME: &str = "latest-version";
+    let current = env!("CARGO_PKG_VERSION");
+    persistence::create_parent_dir(&dir.join(NAME))?;
+    let directory = File::from(fs::open(
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    // Concurrent clients share a single hourly refresh.
+    match fs::flock(&directory, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {}
+        Err(Errno::WOULDBLOCK) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let flags = OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let stale = match fs::openat(&directory, NAME, flags | OFlags::RDONLY, Mode::empty()) {
+        Ok(fd) => {
+            let file = File::from(fd);
+            let meta = file.metadata()?;
+            if !meta.is_file() {
+                return Ok(None);
+            }
+            if meta.modified()?.elapsed().unwrap_or_default() < Duration::from_secs(3600) {
+                let mut value = String::new();
+                file.take(256).read_to_string(&mut value)?;
+                if let Ok(available) = semver::Version::parse(value.trim())
+                    && meta.len() <= 256
+                {
+                    let installed =
+                        semver::Version::parse(current).expect("Cargo package version is semver");
+                    return Ok((available > installed).then(|| format!("v{available}")));
+                }
+            }
+            true
+        }
+        // Even an unreadable version file can be replaced by the owner of
+        // the cache directory after a filesystem refused an earlier chown.
+        Err(Errno::ACCESS) => true,
+        Err(Errno::NOENT) => false,
+        Err(e) => return Err(e.into()),
+    };
+    if stale {
+        // The old inode might also be linked outside the cache. Update only an
+        // exclusively created inode under the directory we locked.
+        fs::unlinkat(&directory, NAME, AtFlags::empty())?;
+    }
+    let mut file = persistence::create_owned_at(
+        &directory,
+        NAME.as_ref(),
+        flags | OFlags::WRONLY,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    file.write_all(current.as_bytes())?;
+    // Match update-informer's first-run policy: seed the cache and wait an hour.
+    // A failed request also leaves a fresh timestamp, limiting retry traffic.
+    if stale && let Some(version) = fetch() {
+        file.rewind()?;
+        file.set_len(0)?;
+        file.write_all(version.trim_start_matches('v').as_bytes())?;
+        return Ok(Some(version));
+    }
+    Ok(None)
 }
 
 /// Update checking compiled out (`--no-default-features`): always "no update".
@@ -130,6 +216,65 @@ pub fn check_lock_reason(
 #[cfg(test)]
 mod tests {
     use super::flag_is_truthy;
+
+    #[cfg(all(unix, feature = "update-check"))]
+    #[test]
+    fn version_cache_seeds_and_refreshes_after_an_hour() {
+        use std::{
+            fs,
+            time::{Duration, SystemTime},
+        };
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("cache/xfr");
+        let file = dir.join("latest-version");
+        assert_eq!(
+            super::cached_update(&dir, || panic!("first run")).unwrap(),
+            None
+        );
+        let old = SystemTime::now() - Duration::from_secs(3601);
+        fs::File::open(&file).unwrap().set_modified(old).unwrap();
+        let previous = home.path().join("previous");
+        fs::hard_link(&file, &previous).unwrap();
+        assert_eq!(
+            super::cached_update(&dir, || Some("v99.0.0".into()))
+                .unwrap()
+                .as_deref(),
+            Some("v99.0.0")
+        );
+        assert_eq!(
+            super::cached_update(&dir, || panic!("fresh cache"))
+                .unwrap()
+                .as_deref(),
+            Some("v99.0.0")
+        );
+        assert_eq!(
+            fs::read_to_string(previous).unwrap(),
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+
+    #[cfg(all(unix, feature = "update-check"))]
+    #[test]
+    #[ignore = "requires root"]
+    fn as_root_update_cache_inherits_ownership() {
+        use std::{
+            fs,
+            os::unix::fs::{MetadataExt, chown},
+        };
+        assert!(crate::persistence::is_root());
+        let home = tempfile::tempdir().unwrap();
+        chown(home.path(), Some(65534), Some(65533)).unwrap();
+        let dir = home.path().join("cache/xfr");
+        super::cached_update(&dir, || panic!("first run")).unwrap();
+        for path in [
+            home.path().join("cache"),
+            dir.clone(),
+            dir.join("latest-version"),
+        ] {
+            let meta = fs::metadata(path).unwrap();
+            assert_eq!((meta.uid(), meta.gid()), (65534, 65533));
+        }
+    }
 
     #[test]
     fn env_flag_truthiness() {
