@@ -589,11 +589,25 @@ enum Commands {
 
 fn parse_duration(s: &str) -> Result<Duration, String> {
     // Accept bare integers as seconds (iperf-style muscle memory: `-t 10`).
-    // Fall back to humantime for unit-suffixed strings like "10s", "1min".
     if let Ok(secs) = s.parse::<u64>() {
         return Ok(Duration::from_secs(secs));
     }
-    humantime::parse_duration(s).map_err(|e| e.to_string())
+    // Unit-suffixed strings like "10s", "1min", "1h 30m". Days count as 24 hours
+    // and weeks as 7 days.
+    let span: jiff::Span = s
+        .parse()
+        .map_err(|e| format!("invalid duration {s:?}: {e}"))?;
+    if span.get_years() != 0 || span.get_months() != 0 {
+        return Err(format!(
+            "invalid duration {s:?}: months and years have no fixed length, use days or weeks"
+        ));
+    }
+    if span.is_negative() {
+        return Err(format!("invalid duration {s:?}: must not be negative"));
+    }
+    span.to_duration(jiff::SpanRelativeTo::days_are_24_hours())
+        .and_then(Duration::try_from)
+        .map_err(|e| format!("invalid duration {s:?}: {e}"))
 }
 
 /// Duration parser for flags where zero is not a valid sentinel.
@@ -4097,6 +4111,51 @@ mod tests {
         assert_eq!(parse_duration("10s").unwrap(), Duration::from_secs(10));
         assert_eq!(parse_duration("1min").unwrap(), Duration::from_secs(60));
         assert_eq!(parse_duration("500ms").unwrap(), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn test_parse_duration_units_table() {
+        let ms = Duration::from_millis;
+        let secs = Duration::from_secs;
+        for (input, expected) in [
+            ("10s", secs(10)),
+            ("3sec", secs(3)),
+            ("500ms", ms(500)),
+            ("1min", secs(60)),
+            ("1m", secs(60)),
+            ("2h", secs(7200)),
+            ("1h30m", secs(5400)),
+            ("1h 30m", secs(5400)),
+            ("90s", secs(90)),
+            ("1.5s", ms(1500)),
+            ("0.5s", ms(500)),
+            ("10 secs", secs(10)),
+            ("5mins", secs(300)),
+            ("100us", Duration::from_micros(100)),
+            ("250ns", Duration::from_nanos(250)),
+            ("30sec", secs(30)),
+            ("1hour", secs(3600)),
+            ("2hours", secs(7200)),
+            ("15minutes", secs(900)),
+            ("1h30min", secs(5400)),
+            // Days are 24 hours and weeks 7 days, as with humantime.
+            ("1d", secs(86_400)),
+            ("2days", secs(172_800)),
+            ("1week", secs(604_800)),
+        ] {
+            assert_eq!(parse_duration(input), Ok(expected), "{input:?}");
+        }
+        // Units are case-sensitive (`10S` was rejected by humantime too).
+        // Months and years have no fixed length, so they are rejected.
+        for input in ["10S", "abc", "-5s", "", "1y", "2months"] {
+            assert!(parse_duration(input).is_err(), "{input:?} should fail");
+        }
+        assert!(
+            parse_duration("1y")
+                .unwrap_err()
+                .contains("no fixed length")
+        );
+        assert!(parse_duration("-5s").unwrap_err().contains("negative"));
     }
 
     #[test]
