@@ -4958,6 +4958,13 @@ async fn test_tcp_cancel_latency_before_first_tick() {
     let elapsed = cancelled_at.elapsed();
     result.expect("server should return the cancelled test summary");
     let budget = Duration::from_millis(600);
+    eprintln!("CANCEL_SAMPLE elapsed_ms={}", elapsed.as_millis());
+    // Temporary: fail on Windows every run so the job log carries the sample.
+    assert!(
+        !cfg!(windows),
+        "CANCEL_SAMPLE elapsed_ms={}",
+        elapsed.as_millis()
+    );
     assert!(
         elapsed < budget,
         "run resolved {}ms after cancel, budget {}ms — old serialized behavior would take ~1s",
