@@ -201,7 +201,7 @@ pub(crate) fn create_parent_dir(path: &Path) -> Result<()> {
             match mkdir_as_owner(&parent, suffix, &owner) {
                 Ok(()) => return Ok(()),
                 Err(error) => warn!(
-                    "Could not create {} as its parent's owner: {error}",
+                    "Could not create {} as its parent's owner ({error}); creating it as root",
                     dir.display()
                 ),
             }
