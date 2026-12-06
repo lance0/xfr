@@ -74,7 +74,16 @@ fn init_logging(
 
     let appender = log_file.and_then(|path| {
         let base = expand_log_path(path);
-        match xfr::logging::DailyLog::open(&base) {
+        // No subscriber is installed yet, so send warnings raised while opening
+        // the log (e.g. a root-owned directory fallback) to stderr. The TUI has
+        // not started, so they cannot draw over it.
+        let stderr = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_target(false)
+            .without_time()
+            .with_writer(std::io::stderr)
+            .finish();
+        match tracing::subscriber::with_default(stderr, || xfr::logging::DailyLog::open(&base)) {
             Ok(writer) => Some(writer),
             Err(error) => {
                 eprintln!(

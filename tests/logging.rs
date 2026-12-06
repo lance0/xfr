@@ -108,3 +108,38 @@ fn as_root_cli_log_remains_appendable_and_a_legacy_log_warns() {
         "{diagnostic}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires root"]
+fn as_root_log_dir_fallback_warns_on_stderr() {
+    use std::os::unix::fs::{PermissionsExt, chown};
+    assert_eq!(unsafe { libc::geteuid() }, 0);
+    let tmp = tempfile::tempdir().unwrap();
+    let saved = tmp.path().join("result.json");
+    std::fs::write(
+        &saved,
+        r#"{"id":"test","bytes_total":1,"duration_ms":1,"throughput_mbps":1.0,"streams":[]}"#,
+    )
+    .unwrap();
+    // The owner cannot write here, so creating logs/ as the owner fails and
+    // root creates it instead.
+    let home = tmp.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    chown(&home, Some(65534), Some(65534)).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let output = common::xfr_command()
+        .arg("--log-file")
+        .arg(home.join("logs/xfr.log"))
+        .arg("diff")
+        .arg(&saved)
+        .arg(&saved)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("logs as its parent's owner") && stderr.contains("creating it as root"),
+        "{stderr}"
+    );
+}
