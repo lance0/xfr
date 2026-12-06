@@ -5307,6 +5307,16 @@ mod byte_budget {
 
         const BITRATE: u64 = 32_000_000;
         let expected_ms = BUDGET * 8 * 1000 / BITRATE; // ~1048 ms
+        // Not all of the budget is paced. Linux TCP pacing leaves a flow's
+        // first 10 segments unpaced (as sch_fq does), and the last skb (2
+        // segments under TSO autosizing at this rate) leaves as soon as the
+        // pacing delay of the one before it expires. On loopback a segment is
+        // ~64 KiB, so up to 12 of them (~768 KiB, ~200 ms here) are not
+        // waited on, and a bare paced socket delivers 4 MiB in ~920-965 ms.
+        // The floor is the paced time of the rest. Ending the clock at the
+        // last write, or not pacing at all, still lands far below it.
+        const UNPACED: u64 = 12 * 64 * 1024;
+        let floor_ms = (BUDGET - UNPACED) * 8 * 1000 / BITRATE; // ~852 ms
         for protocol in [Protocol::Tcp, Protocol::Quic] {
             for direction in [Direction::Upload, Direction::Download] {
                 let mut config = budget_config(port, protocol, direction, 1);
@@ -5314,8 +5324,8 @@ mod byte_budget {
                 let result = run_budget_test(config).await;
                 assert_eq!(result.bytes_total, BUDGET, "{protocol:?} {direction:?}");
                 assert!(
-                    (expected_ms * 9 / 10..expected_ms * 2).contains(&result.duration_ms),
-                    "{protocol:?} {direction:?}: {} ms for {expected_ms} ms of paced data",
+                    (floor_ms..expected_ms * 2).contains(&result.duration_ms),
+                    "{protocol:?} {direction:?}: {} ms (floor {floor_ms} ms) for {expected_ms} ms of data",
                     result.duration_ms
                 );
             }
