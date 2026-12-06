@@ -129,6 +129,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
         run: cargo clippy --locked --all-features --all-targets -- -D warnings
+      - name: Cancel sampler (isolated, temporary)
+        continue-on-error: true
+        run: cargo test --locked --all-features --test integration sampler -- --test-threads=1
       - name: Run tests
         run: cargo test --locked --all-features
 
