@@ -150,6 +150,23 @@ mod tests {
         record_two_days(&tmp.path().join("logs"));
     }
 
+    #[test]
+    fn failed_rollover_keeps_writing_to_previous_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path().join("run.log");
+        // A directory at the next day's path makes the rollover open fail.
+        fs::create_dir(tmp.path().join("run.log.2027-01-01")).unwrap();
+        let before = "2026-12-31T23:59:59Z".parse().unwrap();
+        let after = "2027-01-01T00:00:00Z".parse().unwrap();
+        let mut writer = DailyLog::open_at(&prefix, before).unwrap();
+        assert_eq!(writer.write_at(before, b"first").unwrap(), 5);
+        assert_eq!(writer.write_at(after, b" next").unwrap(), 5);
+        assert_eq!(
+            fs::read(tmp.path().join("run.log.2026-12-31")).unwrap(),
+            b"first next"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     #[ignore = "requires root"]
