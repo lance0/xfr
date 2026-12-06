@@ -4973,6 +4973,15 @@ async fn test_tcp_cancel_latency_before_first_tick() {
 // Temporary sampler: repeat the cancel-latency scenario with debug tracing.
 #[tokio::test]
 async fn test_tcp_cancel_latency_sampler() {
+    cancel_latency_sampler("current").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_tcp_cancel_latency_sampler_mt() {
+    cancel_latency_sampler("multi").await;
+}
+
+async fn cancel_latency_sampler(tag: &str) {
     let _ = tracing_subscriber::fmt()
         .with_env_filter("xfr=debug,integration=info")
         .with_ansi(false)
@@ -5015,7 +5024,7 @@ async fn test_tcp_cancel_latency_sampler() {
                 _ = tokio::time::sleep(Duration::from_millis(20)) => {}
             }
         }
-        tracing::info!("SAMPLER iter={iter} cancel issued");
+        tracing::info!("SAMPLER {tag} iter={iter} cancel issued");
         client.cancel().expect("test should be running");
         let cancelled_at = tokio::time::Instant::now();
         let result = tokio::time::timeout(Duration::from_secs(5), &mut run_future)
@@ -5023,14 +5032,14 @@ async fn test_tcp_cancel_latency_sampler() {
             .expect("run did not resolve within 5s of cancel");
         let elapsed = cancelled_at.elapsed().as_millis();
         tracing::info!(
-            "SAMPLER iter={iter} elapsed_ms={elapsed} ok={}",
+            "SAMPLER {tag} iter={iter} elapsed_ms={elapsed} ok={}",
             result.is_ok()
         );
         samples.push(elapsed);
     }
-    eprintln!("SAMPLER_ALL {samples:?}");
+    eprintln!("SAMPLER_ALL {tag} {samples:?}");
     #[cfg(windows)]
-    panic!("SAMPLER_ALL {samples:?}");
+    panic!("SAMPLER_ALL {tag} {samples:?}");
 }
 
 /// PSK cancel: the dedicated control-reader task must decrypt AEAD-protected

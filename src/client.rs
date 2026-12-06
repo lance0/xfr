@@ -1591,6 +1591,7 @@ impl Client {
                         // Sender dropped — disable this arm to avoid busy-loop
                         cancel_request_open = false;
                     } else if *cancel_request_rx.borrow() {
+                        debug!("PROBE control loop saw cancel request");
                         // Send cancel message to server
                         let cancel_msg = ControlMessage::Cancel {
                             id: test_id.clone(),
@@ -2089,6 +2090,7 @@ impl Client {
 
         // Give streams time to connect
         tokio::time::sleep(Duration::from_millis(100)).await;
+        debug!("PROBE data-connect settle sleep done");
         Ok(handles)
     }
 
