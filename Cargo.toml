@@ -1,6 +1,6 @@
 [package]
 name = "xfr"
-version = "0.15.0"
+version = "0.15.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Modern network bandwidth testing with TUI"
@@ -67,7 +67,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 parking_lot = "0.12"
-humantime = "2"
 tempfile = "3.10"
 uuid = { version = "1", features = ["v4"] }
 hostname = { version = "0.4", optional = true }

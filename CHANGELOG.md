@@ -7,13 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-05
+
 ### Fixed
-- Under `sudo`, saving preferences or `-o` results keeps the owner and group of an existing file, including a symlink target. New files and preference directories inherit ownership from their parent where supported. The client TUI now reports preference save failures on exit.
-- Daily log files, including midnight rollovers, and the Unix update cache now inherit ownership under sudo. An inaccessible log produces a warning and xfr continues.
+- Under `sudo`, saving preferences or `-o` results keeps the owner and group of an existing file, including a symlink target. New files and preference directories inherit ownership from their parent where supported (including on NixOS). The client TUI now reports preference save failures on exit. (#327)
+- Daily log files, including midnight rollovers, and the Unix update cache now inherit ownership under sudo. An inaccessible log produces a warning and xfr continues. A failed midnight rollover keeps writing to the previous day's file and notes the failure there instead of printing over the TUI. (#327)
+- If `sudo` log setup cannot create the log directory as its owner and falls back to a root-owned directory, xfr now says so on stderr instead of failing silently on the next unprivileged run. (#329)
+- The paced-duration integration test no longer flakes on loaded builders, such as sandboxed Nix builds that run the test suite. (#330)
+
+### Changed
+- Duration flags (`-t`, `--timeout`, `serve --max-duration`, …) are parsed with `jiff` instead of the unmaintained `humantime`. Every common form still works, including `10s`, `3sec`, `500ms`, `1h30m`, `1.5h`, `1d` and `1week`, and ISO 8601 durations such as `PT10S` are now accepted. Months and years, fractional days (`1.5d`; use `36h`) and out-of-order units (`2 minutes 1 hour`) are now rejected with a clear error. (#331)
+- `--help`, the man page and FEATURES.md now say that `--log-file PATH` writes `PATH.YYYY-MM-DD` and starts a new file at midnight UTC. (#327)
+- Dependency updates, including `jiff` 1.1, `mdns-sd` 0.22.1, `update-informer` 1.4, `rustls` 0.23.47 and `clap` 4.6.10. (#328, #321)
 
 ### Security
 - Update `quinn-udp` from 0.5.15 to 0.5.16 to fix a receive-loop spin after a truncated datagram (RUSTSEC-2026-0538).
 - Update `rustix` from 1.1.4 to 1.1.6 to fix unsound handling of zero-length buffers in xattr functions (RUSTSEC-2026-0486).
+- Update `url` from 2.5.8 to 2.5.9 (RUSTSEC-2026-0592) and `cookie` from 0.18.2 to 0.18.3 (RUSTSEC-2026-0594). (#324, #325)
+- Replace the unmaintained `humantime` (RUSTSEC-2026-0542) and update the yanked `pin-project-lite` 0.2.17 to 0.2.19. `cargo audit` is clean. (#331)
 
 ## [0.15.0] - 2026-11-11
 
