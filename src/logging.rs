@@ -54,7 +54,7 @@ impl Write for DailyLog {
 }
 
 fn open_dated(prefix: &Path, now: Timestamp) -> Result<File> {
-    let date = now.to_zoned(jiff::tz::TimeZone::UTC).date();
+    let date = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
     let mut name = prefix
         .file_name()
         .unwrap_or_else(|| "xfr.log".as_ref())
