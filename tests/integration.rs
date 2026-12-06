@@ -4970,6 +4970,69 @@ async fn test_tcp_cancel_latency_before_first_tick() {
     panic!("CANCEL_SAMPLE elapsed_ms={}", elapsed.as_millis());
 }
 
+// Temporary sampler: repeat the cancel-latency scenario with debug tracing.
+#[tokio::test]
+async fn test_tcp_cancel_latency_sampler() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("xfr=debug,integration=info")
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
+    let mut samples = Vec::new();
+    for iter in 0..12 {
+        let port = get_test_port();
+        let _server = start_test_server(port).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let config = ClientConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            protocol: Protocol::Tcp,
+            streams: 1,
+            duration: Duration::ZERO,
+            direction: Direction::Upload,
+            bitrate: None,
+            tcp_nodelay: false,
+            window_size: None,
+            tcp_congestion: None,
+            psk: None,
+            address_family: xfr::net::AddressFamily::default(),
+            bind_addr: None,
+            sequential_ports: false,
+            mptcp: false,
+            random_payload: false,
+            zerocopy: ZerocopyMode::Off,
+            dscp: None,
+            mtu_probe: false,
+            connect_timeout: None,
+            byte_budget: None,
+            udp_payload_size: None,
+        };
+        let client = Client::new(config);
+        let mut run_future = std::pin::pin!(client.run(None));
+        while client.server_version().is_none() {
+            tokio::select! {
+                res = &mut run_future => panic!("run ended before cancel: {res:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        }
+        tracing::info!("SAMPLER iter={iter} cancel issued");
+        client.cancel().expect("test should be running");
+        let cancelled_at = tokio::time::Instant::now();
+        let result = tokio::time::timeout(Duration::from_secs(5), &mut run_future)
+            .await
+            .expect("run did not resolve within 5s of cancel");
+        let elapsed = cancelled_at.elapsed().as_millis();
+        tracing::info!(
+            "SAMPLER iter={iter} elapsed_ms={elapsed} ok={}",
+            result.is_ok()
+        );
+        samples.push(elapsed);
+    }
+    eprintln!("SAMPLER_ALL {samples:?}");
+    #[cfg(windows)]
+    panic!("SAMPLER_ALL {samples:?}");
+}
+
 /// PSK cancel: the dedicated control-reader task must decrypt AEAD-protected
 /// cancel messages.  This test would have caught the original LAN-160/LAN-159
 /// conflict where `spawn_control_reader` used raw `read_bounded_line` instead
