@@ -31,8 +31,11 @@ impl DailyLog {
         if self.day != day {
             match open_dated(&self.prefix, now) {
                 Ok(file) => self.file = file,
-                // Keep recording to the previous file if a rollover fails.
-                Err(error) => eprintln!("Warning: log rotation failed: {error:#}"),
+                // Keep recording to the previous file if a rollover fails, and
+                // note the failure there: stderr would draw over the TUI.
+                Err(error) => {
+                    let _ = writeln!(self.file, "Warning: log rotation failed: {error:#}");
+                }
             }
             self.day = day;
         }
@@ -161,9 +164,12 @@ mod tests {
         let mut writer = DailyLog::open_at(&prefix, before).unwrap();
         assert_eq!(writer.write_at(before, b"first").unwrap(), 5);
         assert_eq!(writer.write_at(after, b" next").unwrap(), 5);
-        assert_eq!(
-            fs::read(tmp.path().join("run.log.2026-12-31")).unwrap(),
-            b"first next"
+        let previous = fs::read_to_string(tmp.path().join("run.log.2026-12-31")).unwrap();
+        assert!(previous.starts_with("first"), "{previous:?}");
+        assert!(previous.ends_with(" next"), "{previous:?}");
+        assert!(
+            previous["first".len()..previous.len() - " next".len()].contains("log rotation failed"),
+            "{previous:?}"
         );
     }
 
