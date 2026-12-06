@@ -149,7 +149,7 @@ TCP congestion control algorithm (e.g., cubic, bbr, reno). Applied on both clien
 Timestamp format: relative (default), iso8601, unix
 .TP
 .BI \-\-log\-file " PATH"
-Log file path (e.g., ~/.config/xfr/xfr.log)
+Log file path (e.g., ~/.config/xfr/xfr.log). xfr writes \fIPATH\fR.YYYY\-MM\-DD (UTC date) and starts a new file at midnight UTC.
 .TP
 .BI \-\-log\-level " LEVEL"
 Log level: error, warn, info, debug, trace
@@ -253,7 +253,7 @@ labelled with test_id) are kept for the 16 most recently finished tests and
 removed after that
 .TP
 .BI \-\-log\-file " PATH"
-Log file path
+Log file path. xfr writes \fIPATH\fR.YYYY\-MM\-DD (UTC date) and starts a new file at midnight UTC.
 .TP
 .BI \-\-log\-level " LEVEL"
 Log level: error, warn, info, debug, trace

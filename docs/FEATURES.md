@@ -499,7 +499,7 @@ omit_secs = 0                # omit first N seconds (TCP ramp-up)
 # bind = "192.168.1.100"      # local address, optionally with :port
 # cport = 5202                # client source port for firewall traversal
 psk = "my-secret-key"
-log_file = "~/.config/xfr/xfr.log"
+log_file = "~/.config/xfr/xfr.log"   # writes xfr.log.YYYY-MM-DD (UTC)
 log_level = "info"
 
 [server]
@@ -515,7 +515,7 @@ deny = []
 acl_file = "/path/to/acl.txt"
 push_gateway = "http://pushgateway:9091"
 # push_labels = { instance = "central", site = "lab" }
-log_file = "~/.config/xfr/xfr-server.log"
+log_file = "~/.config/xfr/xfr-server.log"   # writes xfr-server.log.YYYY-MM-DD (UTC)
 log_level = "info"
 
 [[presets]]                  # selected with `xfr serve --preset internal`
@@ -594,7 +594,7 @@ Environment variables override config file settings:
 | `XFR_PORT` | Server/client port |
 | `XFR_DURATION` | Test duration (e.g., "30s") |
 | `XFR_LOG_LEVEL` | Log level (error, warn, info, debug, trace) |
-| `XFR_LOG_FILE` | Log file path |
+| `XFR_LOG_FILE` | Log file path (writes PATH.YYYY-MM-DD) |
 | `XFR_CONFIG` | Config file path (`--config` overrides it) |
 | `XFR_BYTES` | Byte count for a fixed-size transfer (`-n`) |
 | `XFR_PSK` | Pre-shared key (visible in process metadata; prefer `--psk-file`) |
@@ -1056,7 +1056,11 @@ xfr <host> --log-file ./test.log --log-level trace
 
 Log levels: `error`, `warn`, `info`, `debug`, `trace`
 
-Logs rotate daily at midnight UTC. On Unix, logs and log directories created
+xfr appends the UTC date to the file name you give and rotates daily at
+midnight UTC: `--log-file /var/log/xfr.log` writes
+`/var/log/xfr.log.2026-12-05`, then `/var/log/xfr.log.2026-12-06` after
+midnight. A restart on the same day appends to that day's file. Nothing is
+written to the bare `xfr.log` path. On Unix, logs and log directories created
 under sudo inherit ownership from their parent. If xfr cannot open the log at
 startup, it warns on stderr and continues with file logging disabled.
 
@@ -1128,7 +1132,7 @@ A sudo run there uses the directory owner's UID and GID.
 | `--window` | `-w` | OS default | Socket buffer size for TCP and UDP (SO_SNDBUF/SO_RCVBUF on both ends); when unset, TCP autotunes and UDP uses the kernel default |
 | `--congestion` | | OS default | TCP congestion control algorithm (e.g. cubic, bbr, reno) |
 | `--timestamp-format` | | relative | Timestamp format (relative, iso8601, unix) |
-| `--log-file` | | none | Log file path (e.g., ~/.config/xfr/xfr.log) |
+| `--log-file` | | none | Log file path (e.g., ~/.config/xfr/xfr.log); writes PATH.YYYY-MM-DD, rotated daily at midnight UTC |
 | `--log-level` | | info | Log level (error, warn, info, debug, trace) |
 | `--config` | | searched | Config file to use instead of the default search (also `XFR_CONFIG`; before or after `serve`) |
 | `--push-gateway` | | none | Prometheus Push Gateway URL (client and server) |

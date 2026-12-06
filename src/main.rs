@@ -320,7 +320,7 @@ struct Cli {
     #[arg(help_heading = "Output Options")]
     timestamp_format: Option<TimestampFormat>,
 
-    /// Log file path (e.g., "~/.config/xfr/xfr.log")
+    /// Log file path (e.g., "~/.config/xfr/xfr.log"); writes PATH.YYYY-MM-DD, rotated daily (UTC)
     #[arg(long, env = "XFR_LOG_FILE")]
     #[arg(help_heading = "Output Options")]
     log_file: Option<String>,
@@ -551,7 +551,7 @@ enum Commands {
         #[arg(help_heading = "Authentication")]
         psk_file: Option<PathBuf>,
 
-        /// Log file path (e.g., "~/.config/xfr/xfr.log")
+        /// Log file path (e.g., "~/.config/xfr/xfr.log"); writes PATH.YYYY-MM-DD, rotated daily (UTC)
         #[arg(long, env = "XFR_LOG_FILE")]
         #[arg(help_heading = "Output Options")]
         log_file: Option<String>,
