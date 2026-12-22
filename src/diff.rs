@@ -47,17 +47,26 @@ pub struct DiffResult {
     pub is_regression: bool,
 }
 
+/// Decimals kept in a computed percentage: far finer than any measurement, and
+/// coarse enough to drop floating-point error.
+const CHANGE_DECIMALS: i32 = 9;
+
+/// Percentage change from a nonzero baseline, without floating-point error, so
+/// a change of exactly the threshold does not land just past it.
+fn percent_change(baseline: f64, current: f64) -> f64 {
+    normalize_for_display(((current - baseline) / baseline) * 100.0, CHANGE_DECIMALS)
+}
+
 /// Round a percentage for display, returning the value and its decimals.
 ///
 /// One decimal is used unless that would put the change on the other side of
 /// the threshold from the verdict (`+5.0%` failing a threshold of 5), in which
 /// case decimals are added until the two agree.
 fn round_change(change: f64, crosses: impl Fn(f64) -> bool) -> (f64, usize) {
-    // f64 percentages near a real threshold differ well before 16 decimals.
-    (1..=16)
-        .map(|decimals| (normalize_for_display(change, decimals), decimals as usize))
-        .find(|&(shown, _)| crosses(shown) == crosses(change))
-        .unwrap_or((change, 16))
+    let decimals = (1..CHANGE_DECIMALS)
+        .find(|&decimals| crosses(normalize_for_display(change, decimals)) == crosses(change))
+        .unwrap_or(CHANGE_DECIMALS);
+    (normalize_for_display(change, decimals), decimals as usize)
 }
 
 impl DiffResult {
@@ -135,17 +144,15 @@ pub fn load_result(path: &Path) -> anyhow::Result<TestResult> {
 
 /// Compare results using a config checked with [`DiffConfig::validate`].
 pub fn compare(baseline: TestResult, current: TestResult, config: &DiffConfig) -> DiffResult {
-    // Scale before dividing: 0.07 * 100.0 is just above 7.0, which would fail an
-    // exact 7% change against a threshold of 7.
     let throughput_change_percent = if baseline.throughput_mbps > 0.0 {
-        (current.throughput_mbps - baseline.throughput_mbps) * 100.0 / baseline.throughput_mbps
+        percent_change(baseline.throughput_mbps, current.throughput_mbps)
     } else {
         0.0
     };
 
     let retransmit_change_percent = match (&baseline.tcp_info, &current.tcp_info) {
         (Some(b), Some(c)) if b.retransmits > 0 => {
-            (c.retransmits as f64 - b.retransmits as f64) * 100.0 / b.retransmits as f64
+            percent_change(b.retransmits as f64, c.retransmits as f64)
         }
         (Some(b), Some(c)) if b.retransmits == 0 && c.retransmits > 0 => f64::INFINITY,
         _ => 0.0,
@@ -153,7 +160,7 @@ pub fn compare(baseline: TestResult, current: TestResult, config: &DiffConfig) -
 
     let rtt_change_percent = match (&baseline.tcp_info, &current.tcp_info) {
         (Some(b), Some(c)) if b.rtt_us > 0 => {
-            (c.rtt_us as f64 - b.rtt_us as f64) * 100.0 / b.rtt_us as f64
+            percent_change(f64::from(b.rtt_us), f64::from(c.rtt_us))
         }
         (Some(b), Some(c)) if b.rtt_us == 0 && c.rtt_us > 0 => f64::INFINITY,
         _ => 0.0,
@@ -381,6 +388,47 @@ mod tests {
             .format_plain();
             assert!(output.contains(throughput_line), "{output}");
             assert!(output.contains(retransmit_line), "{output}");
+        }
+    }
+
+    #[test]
+    fn change_of_exactly_the_threshold_passes_and_a_larger_one_fails() {
+        let check = |baseline: TestResult, current: TestResult, threshold_percent, fails| {
+            let diff = compare(baseline, current, &DiffConfig { threshold_percent });
+            let output = diff.format_plain();
+            assert_eq!(diff.is_regression, fails, "{output}");
+            assert_eq!(output.contains("[FAIL]"), fails, "{output}");
+        };
+        check(
+            make_result(1.713, 10, 1000),
+            make_result(1.62735, 10, 1000),
+            5.0,
+            false,
+        );
+        for threshold in 1..=20u32 {
+            let percent = f64::from(threshold);
+            for baseline in [0.137, 1.713, 9.41, 94.3, 941.27, 9_412.6, 23_456.789] {
+                for (drop, fails) in [(percent, false), (percent + 0.01, true)] {
+                    check(
+                        make_result(baseline, 10, 1000),
+                        make_result(baseline * (1.0 - drop / 100.0), 10, 1000),
+                        percent,
+                        fails,
+                    );
+                }
+            }
+            // One unit in 10,000 is 0.01 percentage points.
+            for (rise, fails) in [(threshold * 100, false), (threshold * 100 + 1, true)] {
+                let base = || make_result(100.0, 10_000, 10_000);
+                let retransmits = make_result(100.0, 10_000 + u64::from(rise), 10_000);
+                check(base(), retransmits, percent, fails);
+                check(
+                    base(),
+                    make_result(100.0, 10_000, 10_000 + rise),
+                    percent,
+                    fails,
+                );
+            }
         }
     }
 
