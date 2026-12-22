@@ -66,10 +66,40 @@ pub fn check_for_update() -> Option<String> {
     query_github(Duration::from_secs(3600))
 }
 
+/// update-informer's own ureq client can only name ring or the process-default
+/// crypto provider, so make the same request with aws-lc-rs passed in.
+#[cfg(feature = "update-check")]
+struct HttpsClient;
+
+#[cfg(feature = "update-check")]
+impl update_informer::http_client::HttpClient for HttpsClient {
+    fn get<T: serde::de::DeserializeOwned>(
+        url: &str,
+        timeout: Duration,
+        headers: update_informer::http_client::HeaderMap,
+    ) -> update_informer::Result<T> {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let tls = ureq::tls::TlsConfig::builder()
+            .unversioned_rustls_crypto_provider(provider.into())
+            .build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .tls_config(tls)
+            .build()
+            .into();
+        let mut request = agent.get(url);
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        Ok(request.call()?.body_mut().read_json()?)
+    }
+}
+
 #[cfg(feature = "update-check")]
 fn query_github(interval: Duration) -> Option<String> {
     use update_informer::Check;
     update_informer::new(GitHub, "lance0/xfr", env!("CARGO_PKG_VERSION"))
+        .http_client(HttpsClient)
         .interval(interval)
         .check_version()
         .ok()

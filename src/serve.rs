@@ -4134,12 +4134,7 @@ mod tests {
         // download stream credit. Cancellation must stop that pending open
         // so teardown can return a Result and release the active-test entry.
         let (cert, key) = quic::generate_self_signed_cert().unwrap();
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(cert[0].clone()).unwrap();
-        let mut crypto = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        crypto.alpn_protocols = vec![b"xfr".to_vec()];
+        let crypto = quic::client_tls_config().unwrap();
         let mut transport = quinn::TransportConfig::default();
         transport.max_concurrent_uni_streams(quinn::VarInt::from_u32(0));
         let mut config =

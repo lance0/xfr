@@ -4491,11 +4491,7 @@ mod tests {
     #[tokio::test]
     async fn quic_server_silent_during_handshake_reports_stopped_responding() {
         let (cert, key) = quic::generate_self_signed_cert().unwrap();
-        let mut crypto = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(cert, key)
-            .unwrap();
-        crypto.alpn_protocols = vec![b"xfr".to_vec()];
+        let crypto = quic::server_tls_config(cert, key).unwrap();
         let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(
             quinn::crypto::rustls::QuicServerConfig::try_from(crypto).unwrap(),
         ));
