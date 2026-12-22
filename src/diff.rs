@@ -47,13 +47,28 @@ pub struct DiffResult {
     pub is_regression: bool,
 }
 
+/// Round a percentage for display, returning the value and its decimals.
+///
+/// One decimal is used unless that would put the change on the other side of
+/// the threshold from the verdict (`+5.0%` failing a threshold of 5), in which
+/// case decimals are added until the two agree.
+fn round_change(change: f64, crosses: impl Fn(f64) -> bool) -> (f64, usize) {
+    // f64 percentages near a real threshold differ well before 16 decimals.
+    (1..=16)
+        .map(|decimals| (normalize_for_display(change, decimals), decimals as usize))
+        .find(|&(shown, _)| crosses(shown) == crosses(change))
+        .unwrap_or((change, 16))
+}
+
 impl DiffResult {
     pub fn format_plain(&self) -> String {
         let mut output = String::new();
-        let throughput_change = normalize_for_display(self.throughput_change_percent, 1);
+        let threshold = self.threshold_percent;
+        let (throughput_change, decimals) =
+            round_change(self.throughput_change_percent, |v| v < -threshold);
 
         output.push_str(&format!(
-            "Throughput: {:.1} Mbps → {:.1} Mbps ({:+.1}%)",
+            "Throughput: {:.1} Mbps → {:.1} Mbps ({:+.decimals$}%)",
             normalize_for_display(self.baseline.throughput_mbps, 1),
             normalize_for_display(self.current.throughput_mbps, 1),
             throughput_change
@@ -71,9 +86,10 @@ impl DiffResult {
         if let (Some(baseline_tcp), Some(current_tcp)) =
             (&self.baseline.tcp_info, &self.current.tcp_info)
         {
-            let retransmit_change = normalize_for_display(self.retransmit_change_percent, 1);
+            let (retransmit_change, decimals) =
+                round_change(self.retransmit_change_percent, |v| v > threshold);
             output.push_str(&format!(
-                "Retransmits: {} → {} ({:+.1}%)",
+                "Retransmits: {} → {} ({:+.decimals$}%)",
                 baseline_tcp.retransmits, current_tcp.retransmits, retransmit_change
             ));
             if self.retransmit_change_percent > self.threshold_percent {
@@ -85,9 +101,9 @@ impl DiffResult {
 
             let baseline_rtt_ms = baseline_tcp.rtt_us as f64 / 1000.0;
             let current_rtt_ms = current_tcp.rtt_us as f64 / 1000.0;
-            let rtt_change = normalize_for_display(self.rtt_change_percent, 1);
+            let (rtt_change, decimals) = round_change(self.rtt_change_percent, |v| v > threshold);
             output.push_str(&format!(
-                "RTT: {:.2} ms → {:.2} ms ({:+.1}%)",
+                "RTT: {:.2} ms → {:.2} ms ({:+.decimals$}%)",
                 baseline_rtt_ms, current_rtt_ms, rtt_change
             ));
             if self.rtt_change_percent > self.threshold_percent {
@@ -119,15 +135,17 @@ pub fn load_result(path: &Path) -> anyhow::Result<TestResult> {
 
 /// Compare results using a config checked with [`DiffConfig::validate`].
 pub fn compare(baseline: TestResult, current: TestResult, config: &DiffConfig) -> DiffResult {
+    // Scale before dividing: 0.07 * 100.0 is just above 7.0, which would fail an
+    // exact 7% change against a threshold of 7.
     let throughput_change_percent = if baseline.throughput_mbps > 0.0 {
-        ((current.throughput_mbps - baseline.throughput_mbps) / baseline.throughput_mbps) * 100.0
+        (current.throughput_mbps - baseline.throughput_mbps) * 100.0 / baseline.throughput_mbps
     } else {
         0.0
     };
 
     let retransmit_change_percent = match (&baseline.tcp_info, &current.tcp_info) {
         (Some(b), Some(c)) if b.retransmits > 0 => {
-            ((c.retransmits as f64 - b.retransmits as f64) / b.retransmits as f64) * 100.0
+            (c.retransmits as f64 - b.retransmits as f64) * 100.0 / b.retransmits as f64
         }
         (Some(b), Some(c)) if b.retransmits == 0 && c.retransmits > 0 => f64::INFINITY,
         _ => 0.0,
@@ -135,7 +153,7 @@ pub fn compare(baseline: TestResult, current: TestResult, config: &DiffConfig) -
 
     let rtt_change_percent = match (&baseline.tcp_info, &current.tcp_info) {
         (Some(b), Some(c)) if b.rtt_us > 0 => {
-            ((c.rtt_us as f64 - b.rtt_us as f64) / b.rtt_us as f64) * 100.0
+            (c.rtt_us as f64 - b.rtt_us as f64) * 100.0 / b.rtt_us as f64
         }
         (Some(b), Some(c)) if b.rtt_us == 0 && c.rtt_us > 0 => f64::INFINITY,
         _ => 0.0,
@@ -342,6 +360,28 @@ mod tests {
         assert!(!output.contains("-0.0%"), "got: {output}");
         assert!(!output.contains("[WARN]"), "got: {output}");
         assert!(output.contains("(+0.0%) [OK]"), "got: {output}");
+    }
+
+    #[test]
+    fn displayed_change_agrees_with_the_verdict() {
+        // (threshold, current throughput, current retransmits, expected lines)
+        for (threshold_percent, throughput, retransmits, throughput_line, retransmit_line) in [
+            (0.0, 9_999.0, 10_001, "(-0.01%) [FAIL]", "(+0.01%) [FAIL]"),
+            (5.0, 9_496.0, 10_504, "(-5.04%) [FAIL]", "(+5.04%) [FAIL]"),
+            (4.97, 9_504.0, 10_496, "(-4.96%) [WARN]", "(+4.96%) [WARN]"),
+            (5.0, 9_400.0, 10_600, "(-6.0%) [FAIL]", "(+6.0%) [FAIL]"),
+            (7.0, 9_300.0, 10_700, "(-7.0%) [WARN]", "(+7.0%) [WARN]"),
+            (0.0, 10_000.0, 10_000, "(+0.0%) [OK]", "(+0.0%)\n"),
+        ] {
+            let output = compare(
+                make_result(10_000.0, 10_000, 1000),
+                make_result(throughput, retransmits, 1000),
+                &DiffConfig { threshold_percent },
+            )
+            .format_plain();
+            assert!(output.contains(throughput_line), "{output}");
+            assert!(output.contains(retransmit_line), "{output}");
+        }
     }
 
     #[test]
