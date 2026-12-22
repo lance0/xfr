@@ -144,6 +144,9 @@ pub fn load_result(path: &Path) -> anyhow::Result<TestResult> {
 
 /// Compare results using a config checked with [`DiffConfig::validate`].
 pub fn compare(baseline: TestResult, current: TestResult, config: &DiffConfig) -> DiffResult {
+    // Round like the changes, or a threshold with more decimals (200/3) could
+    // fall just below a change that equals it.
+    let threshold_percent = normalize_for_display(config.threshold_percent, CHANGE_DECIMALS);
     let throughput_change_percent = if baseline.throughput_mbps > 0.0 {
         percent_change(baseline.throughput_mbps, current.throughput_mbps)
     } else {
@@ -166,9 +169,9 @@ pub fn compare(baseline: TestResult, current: TestResult, config: &DiffConfig) -
         _ => 0.0,
     };
 
-    let is_regression = throughput_change_percent < -config.threshold_percent
-        || retransmit_change_percent > config.threshold_percent
-        || rtt_change_percent > config.threshold_percent;
+    let is_regression = throughput_change_percent < -threshold_percent
+        || retransmit_change_percent > threshold_percent
+        || rtt_change_percent > threshold_percent;
 
     DiffResult {
         baseline,
@@ -176,7 +179,7 @@ pub fn compare(baseline: TestResult, current: TestResult, config: &DiffConfig) -
         throughput_change_percent,
         retransmit_change_percent,
         rtt_change_percent,
-        threshold_percent: config.threshold_percent,
+        threshold_percent,
         is_regression,
     }
 }
@@ -405,6 +408,14 @@ mod tests {
             5.0,
             false,
         );
+        // A threshold with more decimals than a computed change keeps.
+        for current in [
+            make_result(1.0, 3, 3),
+            make_result(3.0, 5, 3),
+            make_result(3.0, 3, 5),
+        ] {
+            check(make_result(3.0, 3, 3), current, 66.66666666666667, false);
+        }
         for threshold in 1..=20u32 {
             let percent = f64::from(threshold);
             for baseline in [0.137, 1.713, 9.41, 94.3, 941.27, 9_412.6, 23_456.789] {
