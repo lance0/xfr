@@ -9,6 +9,7 @@ A modern iperf3 alternative with a live TUI, multi-client server, MPTCP, and QUI
 [![Crates.io](https://img.shields.io/crates/v/xfr.svg)](https://crates.io/crates/xfr)
 [![CI](https://github.com/lance0/xfr/actions/workflows/ci.yml/badge.svg)](https://github.com/lance0/xfr/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE-MIT)
+[![Sponsor](https://img.shields.io/badge/Sponsor-lance0-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/lance0)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-tip-ff5e5b?logo=ko-fi)](https://ko-fi.com/lance0)
 
 [Documentation](docs/README.md) · [Installation](docs/INSTALL.md) ·
