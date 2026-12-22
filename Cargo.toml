@@ -54,7 +54,7 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 http-body-util = { version = "0.1", optional = true }
 
 # Discovery
-mdns-sd = { version = "0.22", optional = true }
+mdns-sd = { version = "0.23", optional = true }
 
 # Config
 toml = "1.1"
@@ -73,12 +73,14 @@ hostname = { version = "0.4", optional = true }
 jiff = { version = "1.1.0", default-features = false, features = ["std"] }
 
 # Push gateway
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots-no-provider"] }
+webpki-roots = "1"
 
-# QUIC
-quinn = "0.11"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-rcgen = "0.14"
+# QUIC. aws-lc-rs is the only crypto provider, for its post-quantum key
+# exchange; the feature lists here and for the HTTPS clients keep ring out.
+quinn = { version = "0.11", default-features = false, features = ["bloom", "log", "runtime-tokio", "rustls-aws-lc-rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 
 # Auth (PSK challenge-response) and control-channel protection (AEAD + HKDF).
 # One RustCrypto generation throughout: digest 0.11 / crypto-common 0.2.
@@ -93,7 +95,8 @@ dashmap = "6"
 ipnetwork = "0.21"
 
 # Update notifications
-update-informer = { version = "1", features = ["github"], optional = true }
+update-informer = { version = "1", default-features = false, features = ["github"], optional = true }
+ureq = { version = "3.4", default-features = false, features = ["gzip", "json", "rustls-no-provider", "rustls-webpki-roots"], optional = true }
 
 # Socket control (IPv6 dual-stack, flow labels)
 socket2 = { version = "0.6", features = ["all"] }
@@ -115,7 +118,7 @@ tui = ["dep:ratatui", "dep:crossterm"]
 # package builds can drop the phone-home code with
 # `--no-default-features --features discovery,tui`.
 # Only the client TUI runs the check, so this needs `tui`.
-update-check = ["tui", "dep:update-informer", "dep:semver"]
+update-check = ["tui", "dep:update-informer", "dep:ureq", "dep:semver"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

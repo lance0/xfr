@@ -109,6 +109,8 @@ xfr <host> --quic --psk secret # PSK-authenticated QUIC
 
 QUIC provides:
 - Built-in TLS 1.3 encryption
+- Hybrid post-quantum key exchange (X25519MLKEM768) when both peers support it;
+  releases up to v0.15.1 do not, and connect with classical P-384
 - Multiplexed streams over single connection
 - Connection migration capability
 - Head-of-line blocking avoidance
@@ -1248,6 +1250,8 @@ authentication proof and protected-control keys, binding them to the exact QUIC
 connection that carries the bulk streams. A relay cannot splice authentication
 across two QUIC connections without the PSK. This requires both peers to
 advertise `quic_channel_binding_v1`; the session fails closed otherwise.
+[SECURITY.md](../SECURITY.md#post-quantum-key-exchange) describes what QUIC's
+hybrid post-quantum key exchange does and does not cover.
 
 ### Network Considerations
 

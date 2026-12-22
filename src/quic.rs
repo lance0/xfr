@@ -30,6 +30,9 @@
 //! (`--psk`): xfr binds the PSK handshake to the exact TLS connection using the
 //! RFC 9266 exporter, preventing a terminating relay from splicing two QUIC legs.
 //!
+//! The key exchange is X25519MLKEM768 (hybrid post-quantum) when both peers
+//! support it, otherwise P-384.
+//!
 //! The self-signed approach is chosen because:
 //! 1. xfr is typically used on trusted networks (LAN, VPN)
 //! 2. PSK authentication provides mutual authentication when needed
@@ -48,6 +51,7 @@ use quinn::{
     RecvStream, SendStream, ServerConfig, TransportConfig, UdpPoller, VarInt, WriteError,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use sha2::Sha256;
 use socket2::{Domain, Protocol, Socket, Type};
@@ -135,12 +139,56 @@ fn derive_psk_session_key_from_exporter(
 /// xfr uses its own PSK authentication mechanism, so we don't need
 /// proper certificate validation. This generates a temporary cert
 /// for the QUIC handshake.
+///
+/// The key is explicitly P-256: clients up to v0.15.1 accept only P-256,
+/// Ed25519 and RSA signatures, and rcgen's default is now P-384. No client
+/// checks the certificate or its signature (peers authenticate with the PSK
+/// proof bound to the TLS exporter), so the key type is not a security
+/// boundary.
 pub fn generate_self_signed_cert()
 -> anyhow::Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
-    let cert = rcgen::generate_simple_self_signed(vec!["xfr".to_string()])?;
-    let key = PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
-    let cert_der = CertificateDer::from(cert.cert);
-    Ok((vec![cert_der], key))
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+    let cert = rcgen::CertificateParams::new(vec!["xfr".to_string()])?.self_signed(&key)?;
+    Ok((
+        vec![cert.into()],
+        PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+    ))
+}
+
+/// The crypto provider for both QUIC endpoints: aws-lc-rs, limited to the
+/// hybrid post-quantum group and then P-384, which is what connects to
+/// releases without the hybrid.
+fn crypto_provider() -> Arc<CryptoProvider> {
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        aws_lc_rs::kx_group::X25519MLKEM768,
+        aws_lc_rs::kx_group::SECP384R1,
+    ];
+    Arc::new(provider)
+}
+
+pub(crate) fn server_tls_config(
+    cert: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> anyhow::Result<rustls::ServerConfig> {
+    let mut crypto = rustls::ServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(cert, key)?;
+    crypto.alpn_protocols = vec![b"xfr".to_vec()];
+    Ok(crypto)
+}
+
+pub(crate) fn client_tls_config() -> anyhow::Result<rustls::ClientConfig> {
+    // Client accepts any certificate (xfr uses its own auth mechanism)
+    let mut crypto = rustls::ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
+        .with_no_client_auth();
+    // Must match server ALPN
+    crypto.alpn_protocols = vec![b"xfr".to_vec()];
+    Ok(crypto)
 }
 
 /// Create a QUIC server endpoint
@@ -162,11 +210,7 @@ pub fn create_server_endpoint(
     key: PrivateKeyDer<'static>,
     xfr_hello_tx: Option<mpsc::Sender<XfrHelloDatagram>>,
 ) -> anyhow::Result<Endpoint> {
-    let mut crypto = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(cert, key)?;
-
-    crypto.alpn_protocols = vec![b"xfr".to_vec()];
+    let crypto = server_tls_config(cert, key)?;
 
     let mut transport = TransportConfig::default();
     // Preserve the existing bidirectional allowance; the control channel is
@@ -343,14 +387,7 @@ pub fn create_client_endpoint(
     remote_addr: SocketAddr,
     local_bind: Option<SocketAddr>,
 ) -> anyhow::Result<Endpoint> {
-    // Client accepts any certificate (xfr uses its own auth mechanism)
-    let mut crypto = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
-        .with_no_client_auth();
-
-    // Must match server ALPN
-    crypto.alpn_protocols = vec![b"xfr".to_vec()];
+    let crypto = client_tls_config()?;
 
     let mut transport = TransportConfig::default();
     transport.max_concurrent_bidi_streams(VarInt::from_u32(MAX_CONCURRENT_DATA_STREAMS + 1));
@@ -415,11 +452,11 @@ impl rustls::client::danger::ServerCertVerifier for SkipServerVerification {
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        vec![
-            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
-            rustls::SignatureScheme::ED25519,
-        ]
+        // Everything the provider knows, so that a later release can move the
+        // server key off P-256 without breaking this one.
+        aws_lc_rs::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 
@@ -662,6 +699,114 @@ pub async fn connect(endpoint: &Endpoint, addr: SocketAddr) -> anyhow::Result<Co
 mod tests {
     use super::*;
     use tokio::sync::watch;
+
+    /// Pass one flight of handshake messages, all in one packet number space.
+    fn pass_flight(
+        from: &mut rustls::quic::Connection,
+        to: &mut rustls::quic::Connection,
+        space: &mut rustls::quic::Space,
+    ) -> Result<(), rustls::Error> {
+        use rustls::quic::{KeyChange, Space};
+        let mut flight = Vec::new();
+        let key_change = from.write_hs(&mut flight);
+        to.read_hs_in_space(&flight, *space)?;
+        match key_change {
+            Some(KeyChange::Handshake { .. }) => *space = Space::Handshake,
+            Some(KeyChange::OneRtt { .. }) => *space = Space::ApplicationData,
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// Run the TLS handshake between two QUIC configs and return the
+    /// negotiated key exchange group, which quinn does not expose.
+    fn negotiate(
+        client: rustls::ClientConfig,
+        server: rustls::ServerConfig,
+    ) -> Result<rustls::NamedGroup, rustls::Error> {
+        use rustls::quic::{ClientConnection, Connection, ServerConnection, Space, Version};
+        let name = "xfr".try_into().unwrap();
+        let mut client: Connection =
+            ClientConnection::new(client.into(), Version::V1, name, Vec::new())?.into();
+        let mut server: Connection =
+            ServerConnection::new(server.into(), Version::V1, Vec::new())?.into();
+        let (mut client_space, mut server_space) = (Space::Initial, Space::Initial);
+        // Enough rounds for a HelloRetryRequest and every key change.
+        for _ in 0..8 {
+            pass_flight(&mut client, &mut server, &mut client_space)?;
+            pass_flight(&mut server, &mut client, &mut server_space)?;
+        }
+        assert!(!client.is_handshaking() && !server.is_handshaking());
+        let group = client.negotiated_key_exchange_group().unwrap().name();
+        assert_eq!(
+            group,
+            server.negotiated_key_exchange_group().unwrap().name()
+        );
+        Ok(group)
+    }
+
+    fn test_server_tls_config() -> rustls::ServerConfig {
+        let (cert, key) = generate_self_signed_cert().unwrap();
+        server_tls_config(cert, key).unwrap()
+    }
+
+    /// A client like xfr's, but offering a single key exchange group.
+    fn client_offering(
+        group: &'static dyn rustls::crypto::SupportedKxGroup,
+    ) -> rustls::ClientConfig {
+        let mut provider = aws_lc_rs::default_provider();
+        provider.kx_groups = vec![group];
+        let mut crypto = rustls::ClientConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
+            .with_no_client_auth();
+        crypto.alpn_protocols = vec![b"xfr".to_vec()];
+        crypto
+    }
+
+    #[test]
+    fn endpoints_negotiate_the_post_quantum_hybrid() {
+        assert_eq!(
+            negotiate(client_tls_config().unwrap(), test_server_tls_config()),
+            Ok(rustls::NamedGroup::X25519MLKEM768)
+        );
+    }
+
+    /// Releases without the hybrid group connect over P-384; plain X25519 is
+    /// not accepted.
+    #[test]
+    fn classical_clients_get_p384_or_nothing() {
+        assert_eq!(
+            negotiate(
+                client_offering(aws_lc_rs::kx_group::SECP384R1),
+                test_server_tls_config()
+            ),
+            Ok(rustls::NamedGroup::secp384r1)
+        );
+        assert_eq!(
+            negotiate(
+                client_offering(aws_lc_rs::kx_group::X25519),
+                test_server_tls_config()
+            ),
+            Err(rustls::PeerIncompatible::NoKxGroupsInCommon.into())
+        );
+    }
+
+    /// Released clients reject any other ECDSA curve.
+    #[test]
+    fn server_certificate_key_is_p256() {
+        let (_, key) = generate_self_signed_cert().unwrap();
+        let key = crypto_provider()
+            .key_provider
+            .load_private_key(key)
+            .unwrap();
+        assert!(
+            key.choose_scheme(&[rustls::SignatureScheme::ECDSA_NISTP256_SHA256])
+                .is_some()
+        );
+    }
 
     #[test]
     fn psk_session_key_derivation_matches_fixed_vector() {

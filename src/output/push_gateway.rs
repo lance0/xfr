@@ -17,6 +17,19 @@ use crate::stats::TestStats;
 /// Total delivery budget per push, retries included.
 const DELIVERY_DEADLINE: Duration = Duration::from_secs(5);
 
+/// TLS for HTTPS gateways: the bundled Mozilla roots, over aws-lc-rs. Left to
+/// itself, reqwest would need ring or a process-default provider.
+fn https_config() -> anyhow::Result<rustls::ClientConfig> {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
 /// Validate operator labels without permitting overrides of exporter-owned dimensions.
 pub fn validate_push_labels(labels: &BTreeMap<String, String>) -> anyhow::Result<()> {
     for name in labels.keys() {
@@ -105,6 +118,7 @@ impl PushGatewayClient {
             "push gateway URL must use HTTP or HTTPS and include a host"
         );
         let client = Client::builder()
+            .use_preconfigured_tls(https_config()?)
             .timeout(timeout)
             .build()
             .map_err(|e| anyhow::anyhow!("failed to build push gateway HTTP client: {e}"))?;

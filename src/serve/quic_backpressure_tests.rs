@@ -19,12 +19,7 @@ async fn control_pair(protected: bool) -> ControlPair {
     use quinn::crypto::rustls::QuicClientConfig;
 
     let (cert, key) = quic::generate_self_signed_cert().unwrap();
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(cert[0].clone()).unwrap();
-    let mut crypto = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    crypto.alpn_protocols = vec![b"xfr".to_vec()];
+    let crypto = quic::client_tls_config().unwrap();
     let mut transport = quinn::TransportConfig::default();
     transport.stream_receive_window(quinn::VarInt::from_u32(RECEIVE_WINDOW));
     transport.receive_window(quinn::VarInt::from_u32(RECEIVE_WINDOW));
