@@ -2438,6 +2438,27 @@ async fn test_acl_deny() {
 }
 
 #[tokio::test]
+async fn test_quic_acl_deny_explains_the_rejection() {
+    let port = get_test_port();
+    let _server =
+        start_secure_server(port, None, None, vec![], vec!["127.0.0.0/8".to_string()]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let client = Client::new(ClientConfig {
+        host: "127.0.0.1".to_string(),
+        port,
+        protocol: Protocol::Quic,
+        ..Default::default()
+    });
+    let error = timeout(Duration::from_secs(20), client.run(None))
+        .await
+        .expect("a refused client must not hang")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("rejected by ACL, rate limit"), "{error}");
+}
+
+#[tokio::test]
 async fn test_acl_allow_and_deny_precedence() {
     let port = get_test_port();
     // Broad allow on 127.0.0.0/8, specific deny on 127.0.0.1/32

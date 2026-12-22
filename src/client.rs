@@ -18,6 +18,8 @@ const STREAM_JOIN_TIMEOUT_BASE: Duration = Duration::from_secs(2);
 const STREAM_JOIN_TIMEOUT_PER_STREAM_MS: u64 = 50;
 const SINGLE_PORT_HANDSHAKE_FANOUT_MAX: usize = 16;
 const CONTROL_CANCEL_RESULT_TIMEOUT: Duration = Duration::from_secs(3);
+/// The server drops blocked clients without a reason, so list the likely ones.
+const REJECTED_BEFORE_HANDSHAKE: &str = "connection closed by server before handshake (rejected by ACL, rate limit, or connection limit?)";
 
 /// Cancel local traffic and abort the control reader when a timeout or select
 /// drops this run's future. Client retains watch senders for its public controls,
@@ -932,16 +934,12 @@ impl Client {
                         | std::io::ErrorKind::BrokenPipe
                 )
             ) {
-                return Err(anyhow::anyhow!(
-                    "connection closed by server before handshake (rejected by ACL, rate limit, or connection limit?)"
-                ));
+                return Err(anyhow::anyhow!(REJECTED_BEFORE_HANDSHAKE));
             }
             return Err(e);
         }
         if line.trim().is_empty() {
-            return Err(anyhow::anyhow!(
-                "connection closed by server before handshake (rejected by ACL, rate limit, or connection limit?)"
-            ));
+            return Err(anyhow::anyhow!(REJECTED_BEFORE_HANDSHAKE));
         }
         let raw_server_hello = line.trim().to_string();
         let msg: ControlMessage = ControlMessage::deserialize(line.trim())?;
@@ -2451,7 +2449,17 @@ impl Client {
             let endpoint = quic::create_client_endpoint(addr, self.config.bind_addr)?;
 
             info!("Connecting via QUIC to {}...", addr);
-            let connection = quic::connect(&endpoint, addr).await?;
+            // The server refuses blocked QUIC peers before the handshake.
+            let connection = quic::connect(&endpoint, addr).await.map_err(|error| {
+                match error.downcast_ref() {
+                    Some(quinn::ConnectionError::ConnectionClosed(close))
+                        if close.error_code == quinn::TransportErrorCode::CONNECTION_REFUSED =>
+                    {
+                        anyhow::anyhow!(REJECTED_BEFORE_HANDSHAKE)
+                    }
+                    _ => error,
+                }
+            })?;
             anyhow::Ok((endpoint, connection))
         };
         let connect = unless_cancelled(&cancel_request_rx, connect);
@@ -2523,9 +2531,7 @@ impl Client {
         )
         .await?;
         if line.trim().is_empty() {
-            return Err(anyhow::anyhow!(
-                "connection closed by server before handshake (rejected by ACL, rate limit, or connection limit?)"
-            ));
+            return Err(anyhow::anyhow!(REJECTED_BEFORE_HANDSHAKE));
         }
         let raw_server_hello = line.trim().to_string();
         let msg: ControlMessage = ControlMessage::deserialize(line.trim())?;
