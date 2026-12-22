@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-22
+
+### Added
+- **Post-quantum key exchange for QUIC** — QUIC uses the hybrid X25519MLKEM768 when both ends support it. Connections to v0.15.1 and earlier fall back to classical P-384. Only the key exchange is post-quantum, and without a PSK nothing authenticates the server; SECURITY.md describes what is and isn't covered. (#339)
+
+### Changed
+- **QUIC key exchange is limited to X25519MLKEM768 and P-384** — peers that offer only X25519 or P-256 are refused. Released xfr versions support P-384 and still connect. (#339)
+- **TLS uses `aws-lc-rs` instead of `ring`** — for QUIC, the update check and HTTPS push gateways, because rustls has deprecated its `ring` provider. The bundled Mozilla roots are still used. The x86_64 Linux binary grows by about 2 MB and the minimal ARMv7 build by about 0.6 MB. (#339)
+- **QUIC clients accept P-384 server certificates** — a later release can then change the server's key type. The server certificate stays P-256 for now, because released clients reject P-384. (#339)
+- **Fractional test durations are rejected** — `-t 1500ms` silently ran for 1 second because the protocol carries whole seconds. The client now stops with an error that asks for whole seconds. `-t 0` still means infinite. For library users, `ClientConfig::validate` rejects these durations too. `-t 500ms` was already rejected but now exits 1 instead of 2. (#338)
+- Dependency updates, including `rustls` 0.23.49, `rcgen` 0.14.12, `mdns-sd` 0.23 and `tokio` 1.54.2. (#339)
+
+### Fixed
+- **`xfr diff` output matches its verdict** — a change just past the threshold could print as `(+0.0%) [FAIL]` with `--threshold 0`, or `(-5.0%) [FAIL]` with `--threshold 5`. More decimals are now shown when they are needed, and a change exactly equal to the threshold no longer fails because of floating-point rounding. (#338)
+- **QUIC clients are told why they were refused** — a client blocked by an ACL, rate limit or connection limit now gets the same hint as a TCP client instead of `aborted by peer: the server refused to accept a new connection`. (#338)
+- **The TUI's current speed keeps a real zero** — when the last interval of a run read 0, the finished screen showed the run average as the current speed. (#338)
+
+### Security
+- Update `serde_json` from 1.0.154 to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650). xfr does not enable the `raw_value` feature these advisories involve. (#334)
+
 ## [0.15.1] - 2026-12-05
 
 ### Fixed
