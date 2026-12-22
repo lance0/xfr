@@ -934,7 +934,8 @@ impl App {
             } else {
                 self.duration.min(Duration::from_millis(result.duration_ms))
             };
-        if self.current_throughput_mbps == 0.0 {
+        // A run can finish before its first interval; a recorded 0 is a reading.
+        if self.throughput_count == 0 {
             self.current_throughput_mbps = result.throughput_mbps;
         }
         self.total_bytes = result.bytes_total;
@@ -2844,7 +2845,7 @@ mod tests {
         let mut cancelled = App::default();
         cancelled.duration = Duration::from_secs(10);
         cancelled.cancel_deadline = Some(Instant::now() + Duration::from_secs(5));
-        cancelled.current_throughput_mbps = 15.0;
+        cancelled.on_progress(make_progress(15.0, None));
         cancelled.on_result(TestResult {
             id: "cancelled".to_string(),
             duration_ms: 2500,
@@ -2891,6 +2892,40 @@ mod tests {
             udp_stats_recv: None,
         });
         assert_eq!(server_capped.elapsed, Duration::from_secs(3));
+    }
+
+    #[test]
+    fn on_result_keeps_a_zero_reading_from_the_last_interval() {
+        let result = || TestResult {
+            id: "stalled".to_string(),
+            duration_ms: 2000,
+            bytes_total: 10_000_000,
+            throughput_mbps: 40.0,
+            streams: vec![],
+            tcp_info: None,
+            udp_stats: None,
+            bytes_sent: None,
+            bytes_received: None,
+            throughput_send_mbps: None,
+            throughput_recv_mbps: None,
+            mtu_probe: None,
+            server_udp_send_errors: None,
+            client_udp_send_errors: None,
+            zero_byte_streams: None,
+            udp_stats_send: None,
+            udp_stats_recv: None,
+        };
+        let mut app = App::default();
+        app.on_progress(make_progress(80.0, None));
+        app.on_progress(make_progress(0.0, None));
+        app.on_result(result());
+        assert_eq!(app.current_throughput_mbps, 0.0);
+        assert_eq!(app.average_throughput_mbps, 40.0);
+
+        // A restarted run that ends before its first interval has no reading.
+        app.reset_for_restart();
+        app.on_result(result());
+        assert_eq!(app.current_throughput_mbps, 40.0);
     }
 
     #[test]
