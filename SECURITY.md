@@ -58,6 +58,24 @@ The self-signed certificate is still not a public PKI identity; use an
 authenticated VPN when you need centrally managed endpoint identities or
 isolation between different holders of a shared PSK.
 
+#### Post-quantum key exchange
+
+xfr offers two TLS 1.3 key exchange groups for QUIC: the hybrid
+X25519MLKEM768, then P-384. What that covers:
+
+- The hybrid is used only when both peers support it. It protects a recorded
+  QUIC session from being decrypted later by a quantum computer.
+- Releases up to v0.15.1 lack the hybrid, so a connection to one falls back to
+  classical P-384, with no warning. QUIC clients and servers that offer
+  neither group are refused.
+- Only the key exchange is post-quantum. The server certificate is an ECDSA
+  P-256 key that nothing verifies, so without a PSK an active attacker can
+  still impersonate the server, whatever group is negotiated.
+- TCP and UDP tests have no public-key exchange. With a PSK, their control
+  keys come from the PSK and the handshake nonces (HKDF-SHA256), so anyone who
+  later learns the PSK can decrypt a recorded control channel. Their bulk data
+  is plaintext either way.
+
 To combine QUIC transport encryption with PSK-protected control:
 ```bash
 xfr serve --psk "secretkey"
