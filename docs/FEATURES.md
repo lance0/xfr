@@ -592,7 +592,7 @@ Environment variables override config file settings:
 | Variable | Description |
 |----------|-------------|
 | `XFR_PORT` | Server/client port |
-| `XFR_DURATION` | Test duration (e.g., "30s") |
+| `XFR_DURATION` | Test duration in whole seconds (e.g., "30s") |
 | `XFR_LOG_LEVEL` | Log level (error, warn, info, debug, trace) |
 | `XFR_LOG_FILE` | Log file path (writes PATH.YYYY-MM-DD) |
 | `XFR_CONFIG` | Config file path (`--config` overrides it) |
@@ -1097,7 +1097,7 @@ A sudo run there uses the directory owner's UID and GID.
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
 | `--port` | `-p` | 5201 | Server port. Client precedence: a `host:port` target, then `-p`/`--port`, then `XFR_PORT`, then `[client] port`, then 5201 |
-| `--time` | `-t` | 10s | Test duration (use 0 for infinite) |
+| `--time` | `-t` | 10s | Test duration in whole seconds (use 0 for infinite) |
 | `--bytes` | `-n` | none | Transfer a fixed number of bytes instead of running for a fixed time (e.g. `1G`; K/M/G are binary). Total across all streams; `-t` becomes an upper bound if also given |
 | `--udp` | `-u` | false | UDP mode |
 | `--length` | `-l` | 1400 | UDP payload bytes, including the 16-byte xfr header (16–65507); requires `-u` and server `udp_payload_size_v1` support |

@@ -538,6 +538,14 @@ impl ClientConfig {
             "test duration must be at most {} seconds (use 0 for infinite)",
             u32::MAX
         );
+        // The protocol carries whole seconds, so a server would drop the rest
+        // (and read a sub-second duration as 0, which means infinite).
+        anyhow::ensure!(
+            self.duration.subsec_nanos() == 0,
+            "test duration must be a whole number of seconds (got {:?}), for example -t 2s; \
+             use 0 for infinite",
+            self.duration
+        );
         if let Some(size) = self.udp_payload_size {
             anyhow::ensure!(
                 !self.mtu_probe,
@@ -4469,12 +4477,7 @@ mod tests {
                 };
                 assert!(config.validate().is_err());
             }
-            for duration in [
-                Duration::ZERO,
-                Duration::from_millis(500),
-                Duration::from_millis(1500),
-                Duration::new(u64::from(u32::MAX), 999_999_999),
-            ] {
+            for duration in [Duration::ZERO, Duration::from_secs(u64::from(u32::MAX))] {
                 let config = ClientConfig {
                     protocol,
                     duration,
@@ -4482,6 +4485,24 @@ mod tests {
                 };
                 assert!(config.validate().is_ok());
             }
+        }
+    }
+
+    #[test]
+    fn config_rejects_durations_the_protocol_would_truncate() {
+        for duration in [
+            Duration::from_millis(500),
+            Duration::from_millis(1500),
+            Duration::new(u64::from(u32::MAX), 999_999_999),
+        ] {
+            let error = ClientConfig {
+                duration,
+                ..Default::default()
+            }
+            .validate()
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("whole number of seconds"), "{error}");
         }
     }
 
