@@ -18,6 +18,8 @@ const STREAM_JOIN_TIMEOUT_BASE: Duration = Duration::from_secs(2);
 const STREAM_JOIN_TIMEOUT_PER_STREAM_MS: u64 = 50;
 const SINGLE_PORT_HANDSHAKE_FANOUT_MAX: usize = 16;
 const CONTROL_CANCEL_RESULT_TIMEOUT: Duration = Duration::from_secs(3);
+/// The server drops blocked clients without a reason, so list the likely ones.
+const REJECTED_BEFORE_HANDSHAKE: &str = "connection closed by server before handshake (rejected by ACL, rate limit, or connection limit?)";
 
 /// Cancel local traffic and abort the control reader when a timeout or select
 /// drops this run's future. Client retains watch senders for its public controls,
@@ -538,6 +540,14 @@ impl ClientConfig {
             "test duration must be at most {} seconds (use 0 for infinite)",
             u32::MAX
         );
+        // The protocol carries whole seconds, so a server would drop the rest
+        // (and read a sub-second duration as 0, which means infinite).
+        anyhow::ensure!(
+            self.duration.subsec_nanos() == 0,
+            "test duration must be a whole number of seconds (got {:?}), for example -t 2s; \
+             use 0 for infinite",
+            self.duration
+        );
         if let Some(size) = self.udp_payload_size {
             anyhow::ensure!(
                 !self.mtu_probe,
@@ -924,16 +934,12 @@ impl Client {
                         | std::io::ErrorKind::BrokenPipe
                 )
             ) {
-                return Err(anyhow::anyhow!(
-                    "connection closed by server before handshake (rejected by ACL, rate limit, or connection limit?)"
-                ));
+                return Err(anyhow::anyhow!(REJECTED_BEFORE_HANDSHAKE));
             }
             return Err(e);
         }
         if line.trim().is_empty() {
-            return Err(anyhow::anyhow!(
-                "connection closed by server before handshake (rejected by ACL, rate limit, or connection limit?)"
-            ));
+            return Err(anyhow::anyhow!(REJECTED_BEFORE_HANDSHAKE));
         }
         let raw_server_hello = line.trim().to_string();
         let msg: ControlMessage = ControlMessage::deserialize(line.trim())?;
@@ -2443,7 +2449,17 @@ impl Client {
             let endpoint = quic::create_client_endpoint(addr, self.config.bind_addr)?;
 
             info!("Connecting via QUIC to {}...", addr);
-            let connection = quic::connect(&endpoint, addr).await?;
+            // The server refuses blocked QUIC peers before the handshake.
+            let connection = quic::connect(&endpoint, addr).await.map_err(|error| {
+                match error.downcast_ref() {
+                    Some(quinn::ConnectionError::ConnectionClosed(close))
+                        if close.error_code == quinn::TransportErrorCode::CONNECTION_REFUSED =>
+                    {
+                        anyhow::anyhow!(REJECTED_BEFORE_HANDSHAKE)
+                    }
+                    _ => error,
+                }
+            })?;
             anyhow::Ok((endpoint, connection))
         };
         let connect = unless_cancelled(&cancel_request_rx, connect);
@@ -2515,9 +2531,7 @@ impl Client {
         )
         .await?;
         if line.trim().is_empty() {
-            return Err(anyhow::anyhow!(
-                "connection closed by server before handshake (rejected by ACL, rate limit, or connection limit?)"
-            ));
+            return Err(anyhow::anyhow!(REJECTED_BEFORE_HANDSHAKE));
         }
         let raw_server_hello = line.trim().to_string();
         let msg: ControlMessage = ControlMessage::deserialize(line.trim())?;
@@ -4469,12 +4483,7 @@ mod tests {
                 };
                 assert!(config.validate().is_err());
             }
-            for duration in [
-                Duration::ZERO,
-                Duration::from_millis(500),
-                Duration::from_millis(1500),
-                Duration::new(u64::from(u32::MAX), 999_999_999),
-            ] {
+            for duration in [Duration::ZERO, Duration::from_secs(u64::from(u32::MAX))] {
                 let config = ClientConfig {
                     protocol,
                     duration,
@@ -4482,6 +4491,24 @@ mod tests {
                 };
                 assert!(config.validate().is_ok());
             }
+        }
+    }
+
+    #[test]
+    fn config_rejects_durations_the_protocol_would_truncate() {
+        for duration in [
+            Duration::from_millis(500),
+            Duration::from_millis(1500),
+            Duration::new(u64::from(u32::MAX), 999_999_999),
+        ] {
+            let error = ClientConfig {
+                duration,
+                ..Default::default()
+            }
+            .validate()
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("whole number of seconds"), "{error}");
         }
     }
 

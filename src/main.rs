@@ -192,7 +192,7 @@ struct Cli {
     #[arg(long, help_heading = "Output Options")]
     push_job: Option<String>,
 
-    /// Test duration. Bare integers are seconds (`-t 10`), or use unit suffixes (`10s`, `1min`, `500ms`). Use 0 for infinite.
+    /// Test duration in whole seconds. Bare integers are seconds (`-t 10`), or use unit suffixes (`10s`, `1min`). Use 0 for infinite.
     /// Defaults to 10s unless `--probe-mtu` is used without `-t`, in which case it defaults to 60s.
     #[arg(short = 't', long, value_parser = parse_test_duration, env = "XFR_DURATION")]
     #[arg(help_heading = "Test Options")]
@@ -666,13 +666,8 @@ fn resolve_rate_limit_window(
 
 fn parse_test_duration(s: &str) -> Result<Duration, String> {
     let duration = parse_duration(s)?;
-    // Allow 0 for infinite duration, otherwise require at least 1 second
-    if duration == Duration::ZERO {
-        return Ok(Duration::ZERO);
-    }
-    if duration < Duration::from_secs(1) {
-        return Err("Minimum test duration is 1 second (use 0 for infinite)".to_string());
-    }
+    // `ClientConfig::validate` rejects a fraction of a second. Failing here
+    // would also stop `xfr serve` when XFR_DURATION holds one.
     if duration.as_secs() > u64::from(u32::MAX) {
         return Err(format!(
             "Maximum test duration is {} seconds (use 0 for infinite)",
@@ -4055,17 +4050,13 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_test_duration_minimum() {
-        // 1 second should work
+    fn test_parse_test_duration_seconds_and_infinite() {
         assert!(parse_test_duration("1s").is_ok());
         assert!(parse_test_duration("10s").is_ok());
 
         // 0 for infinite should work
         assert!(parse_test_duration("0s").is_ok());
         assert_eq!(parse_test_duration("0s").unwrap(), Duration::ZERO);
-
-        // Sub-second (but not zero) should fail
-        assert!(parse_test_duration("500ms").is_err());
     }
 
     #[test]
