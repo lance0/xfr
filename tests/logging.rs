@@ -26,6 +26,37 @@ fn unusable_log_warns_and_diff_still_succeeds() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("Verdict: OK"));
 }
 
+/// Options typed before `serve` beat the environment, which also fills in
+/// `serve`'s own options, and a log path without a directory lands in the
+/// current one.
+#[test]
+fn typed_log_options_beat_the_environment_for_serve() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("config.toml"), "").unwrap();
+    // The unknown preset stops the server right after logging is set up.
+    let output = common::xfr_command()
+        .current_dir(tmp.path())
+        .env("XFR_LOG_FILE", "env.log")
+        .env("XFR_LOG_LEVEL", "error")
+        .args(["--config", "config.toml"])
+        .args(["--log-file", "typed.log", "--log-level", "info"])
+        .args(["serve", "--preset", "missing"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Unknown server preset"), "{stderr}");
+    let logs: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains(".log."))
+        .collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    let name = logs[0].file_name().unwrap().to_string_lossy();
+    assert!(name.starts_with("typed.log."), "{name}");
+    let log = std::fs::read_to_string(&logs[0]).unwrap();
+    assert!(log.contains("Using config"), "{log}");
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "requires root"]
